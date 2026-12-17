@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.33.0.100
+
+- Reduces work when saving previews for large grids and folders.
+- Reuses verified artwork during updates from other tabs and keeps the preview cache available after a cold start.
+- Limits the artwork copied into temporary session storage while preserving full images on the device.
+- Shares simultaneous New Tab Sync checks and avoids reading the whole local image library when checking for pending moves on supported browsers.
+- Keeps existing permissions, profile files and Sync and Recovery formats.
+
 ## 1.33.0.99
 
 - Protects the last grid slot, concurrent edits and profile upgrades. Rejects backups that exceed the supported grid size.

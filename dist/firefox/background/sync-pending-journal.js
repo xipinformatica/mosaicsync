@@ -38,11 +38,34 @@ async function withPersistenceWriteLock(callback) {
   return callback();
 }
 
-async function readPendingCrossSpaceSyncState(spaceIdsForSync) {
+async function pendingKeys() {
+  const keys = await browser.storage.local.getKeys();
+  if (!Array.isArray(keys) || keys.some(key => typeof key !== "string")) {
+    throw new Error("Invalid local storage key list.");
+  }
+  return keys.filter(key => key.startsWith(LOCAL_PENDING_CROSS_SPACE_SYNC_PREFIX)).sort();
+}
+
+async function readPendingCrossSpaceSyncState(spaceIdsForSync, narrow = false) {
   try {
-    const stored = await browser.storage.local.get(null);
+    const read = keys => browser.storage.local.get(keys);
+    const keys = narrow ? await pendingKeys() : null;
+    let stored = keys?.length === 0 ? {} : await read(keys);
+    if (keys) {
+      // Cooperating writers share the lock. If an external change slipped
+      // through, take one atomic snapshot rather than merge different reads.
+      const current = await pendingKeys();
+      if (current.length !== keys.length || current.some((key, index) => key !== keys[index])) {
+        stored = await read(null);
+      } else if (keys.some(key => !Object.hasOwn(stored, key))) {
+        throw new Error("Incomplete pending cross-Space Sync transaction read.");
+      }
+    }
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+      throw new Error("Invalid pending cross-Space Sync transaction read.");
+    }
     const entries = [];
-    for (const [key, value] of Object.entries(stored || {})) {
+    for (const [key, value] of Object.entries(stored)) {
       if (!key.startsWith(LOCAL_PENDING_CROSS_SPACE_SYNC_PREFIX)) continue;
       if (!value || value.schemaVersion !== CROSS_SPACE_SYNC_TRANSACTION_VERSION) continue;
       if (!spaceIdsForSync.has(value.fromSpaceId) || !spaceIdsForSync.has(value.toSpaceId) || value.fromSpaceId === value.toSpaceId) continue;
@@ -57,7 +80,7 @@ async function readPendingCrossSpaceSyncState(spaceIdsForSync) {
       const timeDiff = (Number(a.value?.createdAt) || 0) - (Number(b.value?.createdAt) || 0);
       return timeDiff || (a.key < b.key ? -1 : (a.key > b.key ? 1 : 0));
     });
-    return { stored: stored || {}, entries };
+    return { stored, entries };
   } catch (error) {
     console.warn(`${PRODUCT_NAME}: could not read pending cross-Space Sync transactions`, error);
     // This journal is durable transaction authority. A failed read is not
@@ -68,7 +91,14 @@ async function readPendingCrossSpaceSyncState(spaceIdsForSync) {
 }
 
 export async function readPendingCrossSpaceSyncEntries(spaceIdsForSync) {
-  return (await readPendingCrossSpaceSyncState(spaceIdsForSync)).entries;
+  // Authority transitions already own this lock and still request a full
+  // rollback snapshot. Only the read-only path can use a split lookup.
+  const narrow = typeof browser.storage.local.getKeys === "function" &&
+    typeof globalThis.navigator?.locks?.request === "function";
+  const result = narrow
+    ? await withPersistenceWriteLock(() => readPendingCrossSpaceSyncState(spaceIdsForSync, true))
+    : await readPendingCrossSpaceSyncState(spaceIdsForSync);
+  return result.entries;
 }
 
 export async function writePendingCrossSpaceSync(key, transaction) {

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "browsers": {
     "firefox": {
-      "version": "1.33.0.99",
-      "rawBytes": 2736298,
-      "deflatedBytes": 793948,
+      "version": "1.33.0.100",
+      "rawBytes": 2740974,
+      "deflatedBytes": 795311,
       "categories": {
         "assets": {
           "files": 2,
@@ -13,8 +13,8 @@
         },
         "background": {
           "files": 14,
-          "rawBytes": 452029,
-          "deflatedBytes": 110122
+          "rawBytes": 454793,
+          "deflatedBytes": 110882
         },
         "localization": {
           "files": 35,
@@ -23,8 +23,8 @@
         },
         "manifest": {
           "files": 1,
-          "rawBytes": 1707,
-          "deflatedBytes": 666
+          "rawBytes": 1708,
+          "deflatedBytes": 667
         },
         "manifest-localization": {
           "files": 34,
@@ -38,13 +38,13 @@
         },
         "newtab-html": {
           "files": 1,
-          "rawBytes": 52634,
+          "rawBytes": 52635,
           "deflatedBytes": 11139
         },
         "newtab-js": {
           "files": 21,
-          "rawBytes": 527663,
-          "deflatedBytes": 131517
+          "rawBytes": 527579,
+          "deflatedBytes": 131510
         },
         "other": {
           "files": 1,
@@ -58,8 +58,8 @@
         },
         "shared-core": {
           "files": 28,
-          "rawBytes": 327148,
-          "deflatedBytes": 93074
+          "rawBytes": 329142,
+          "deflatedBytes": 93683
         },
         "wallpapers": {
           "files": 29,
@@ -76,14 +76,14 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 386396,
-          "deflatedBytes": 86184
+          "rawBytes": 386089,
+          "deflatedBytes": 86073
         },
         {
           "path": "background/background-core.js",
           "category": "background",
-          "rawBytes": 356039,
-          "deflatedBytes": 81270
+          "rawBytes": 357299,
+          "deflatedBytes": 81605
         },
         {
           "path": "assets/backgrounds/aether-flow.webp",
@@ -112,8 +112,8 @@
         {
           "path": "core/storage.js",
           "category": "shared-core",
-          "rawBytes": 60082,
-          "deflatedBytes": 15215
+          "rawBytes": 62075,
+          "deflatedBytes": 15823
         },
         {
           "path": "newtab/ui-utils.js",
@@ -124,7 +124,7 @@
         {
           "path": "newtab/newtab.html",
           "category": "newtab-html",
-          "rawBytes": 52634,
+          "rawBytes": 52635,
           "deflatedBytes": 11139
         },
         {
@@ -256,9 +256,9 @@
       ]
     },
     "chrome": {
-      "version": "1.33.0.99",
-      "rawBytes": 2761315,
-      "deflatedBytes": 809704,
+      "version": "1.33.0.100",
+      "rawBytes": 2765992,
+      "deflatedBytes": 811067,
       "categories": {
         "assets": {
           "files": 6,
@@ -267,8 +267,8 @@
         },
         "background": {
           "files": 14,
-          "rawBytes": 451406,
-          "deflatedBytes": 109877
+          "rawBytes": 454170,
+          "deflatedBytes": 110637
         },
         "localization": {
           "files": 35,
@@ -277,7 +277,7 @@
         },
         "manifest": {
           "files": 1,
-          "rawBytes": 1386,
+          "rawBytes": 1388,
           "deflatedBytes": 564
         },
         "manifest-localization": {
@@ -292,13 +292,13 @@
         },
         "newtab-html": {
           "files": 1,
-          "rawBytes": 52684,
-          "deflatedBytes": 11153
+          "rawBytes": 52685,
+          "deflatedBytes": 11154
         },
         "newtab-js": {
           "files": 21,
-          "rawBytes": 527663,
-          "deflatedBytes": 131517
+          "rawBytes": 527579,
+          "deflatedBytes": 131510
         },
         "other": {
           "files": 1,
@@ -312,8 +312,8 @@
         },
         "shared-core": {
           "files": 29,
-          "rawBytes": 341942,
-          "deflatedBytes": 97974
+          "rawBytes": 343936,
+          "deflatedBytes": 98583
         },
         "wallpapers": {
           "files": 29,
@@ -330,14 +330,14 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 386396,
-          "deflatedBytes": 86184
+          "rawBytes": 386089,
+          "deflatedBytes": 86073
         },
         {
           "path": "background/background-core.js",
           "category": "background",
-          "rawBytes": 356039,
-          "deflatedBytes": 81270
+          "rawBytes": 357299,
+          "deflatedBytes": 81605
         },
         {
           "path": "assets/backgrounds/aether-flow.webp",
@@ -366,8 +366,8 @@
         {
           "path": "core/storage.js",
           "category": "shared-core",
-          "rawBytes": 60082,
-          "deflatedBytes": 15215
+          "rawBytes": 62075,
+          "deflatedBytes": 15823
         },
         {
           "path": "newtab/ui-utils.js",
@@ -378,8 +378,8 @@
         {
           "path": "newtab/newtab.html",
           "category": "newtab-html",
-          "rawBytes": 52684,
-          "deflatedBytes": 11153
+          "rawBytes": 52685,
+          "deflatedBytes": 11154
         },
         {
           "path": "core/i18n-locales/el.js",

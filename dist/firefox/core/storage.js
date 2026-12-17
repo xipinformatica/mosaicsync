@@ -198,7 +198,7 @@ async function retryPendingLocalAssetCleanup() {
   });
 }
 
-async function readAssetMapForState(rawState, { spaceIds = SPACE_IDS, includeShortcuts = true, includeBackground = true, folderChildLimit = Number.POSITIVE_INFINITY, explicitIds = null } = {}) {
+async function readAssetMapForState(rawState, { spaceIds = SPACE_IDS, includeShortcuts = true, includeBackground = true, folderChildLimit = Number.POSITIVE_INFINITY, explicitIds = null, isCurrent = null } = {}) {
   const assetIdMemo = new Map();
   const ids = explicitIds
     ? [...new Set([...explicitIds].filter(isLocalAssetId))]
@@ -230,9 +230,11 @@ async function readAssetMapForState(rawState, { spaceIds = SPACE_IDS, includeSho
   const startedAt = perfNow();
   const result = await browser.storage.local.get(keys);
   const storageMs = perfNow() - startedAt;
+  if (isCurrent && !isCurrent()) return null;
   for (const id of idsToRead) {
     const value = result[localAssetStorageKey(id)];
-    if (validateLocalAsset(id, value, assetIdMemo)) {
+    if (validateLocalAsset(id, value)) {
+      assetIdMemo.set(value, id);
       assets.set(id, value);
       verifiedLocalAssetValues.set(id, value);
     } else {
@@ -249,15 +251,19 @@ function pruneVerifiedLocalAssetValuesForState(rawState) {
   }
 }
 
-export async function hydratePersistedState(rawState, { spaceIds = SPACE_IDS } = {}) {
+export async function hydratePersistedState(rawState, options) {
+  return (await hydratePersistedStateWithMemo(rawState, options)).hydratedRaw;
+}
+
+export async function hydratePersistedStateWithMemo(rawState, { spaceIds = SPACE_IDS, isCurrent = null } = {}) {
   const source = rawState && typeof rawState === "object" ? rawState : DEFAULT_STATE;
-  const { assets } = await readAssetMapForState(source, { spaceIds });
-  // A complete persisted-state adoption is the read-side ownership boundary for
-  // the verified-value cache. Keep only IDs still referenced anywhere in the
-  // incoming profile; narrower folder/Space hydration helpers intentionally do
-  // not prune because they may operate on only a partial visible projection.
+  const read = await readAssetMapForState(source, { spaceIds, isCurrent });
+  // A late event must never evict a newer event's verified images.
+  if (!read || (isCurrent && !isCurrent())) return null;
+  const { assets, assetIdMemo } = read;
+  // Prune only on full profile adoption. Partial Space/folder reads must retain other IDs.
   pruneVerifiedLocalAssetValuesForState(source);
-  return hydrateStateLocalAssets(source, assets, { spaceIds });
+  return { hydratedRaw: hydrateStateLocalAssets(source, assets, { spaceIds }), assetIdMemo };
 }
 
 export async function hydrateLocalAssetsForSpaceNormalized(normalizedState, spaceId) {
@@ -374,6 +380,24 @@ function projectRenderShortcut(item) {
   };
 }
 
+function projectRenderGrid(items) {
+  const grid = Array.isArray(items) ? items.map(projectRenderShortcut).filter(Boolean) : [];
+  // Reserve room for all 96 top-level icons. Only the first four children
+  // can paint a folder. Keep the rest as local references until opened.
+  let remaining = 96 * SESSION_RENDER_INLINE_IMAGE_MAX_CHARS;
+  for (const tile of grid) remaining -= tile.image?.length || 0;
+  for (const tile of grid) {
+    tile.items?.forEach((child, index) => {
+      if (!child.image) return;
+      if ((index >= 4 || child.image.length > remaining) && verifiedLocalAssetValues.get(child.localImageAssetId) === child.image) {
+        child.image = "";
+        child.imageDeferred = true;
+      } else remaining -= child.image.length;
+    });
+  }
+  return grid;
+}
+
 export function createRenderSnapshot(state = DEFAULT_STATE, { frequentSnapshot = null } = {}) {
   const spacesDisabled = state?.spaces?.personal?.settings?.multipleSpacesEnabled === false;
   const personal = state?.spaces?.personal;
@@ -396,9 +420,7 @@ export function createRenderSnapshot(state = DEFAULT_STATE, { frequentSnapshot =
     // A null Frequent snapshot means this session layer has no opinion and must
     // preserve any trustworthy synchronous Frequent paint already on screen.
     firstPaint: createFirstPaintContract(state, frequentSnapshot),
-    shortcuts: Array.isArray(source?.shortcuts)
-      ? source.shortcuts.map(projectRenderShortcut).filter(Boolean)
-      : [],
+    shortcuts: projectRenderGrid(source?.shortcuts),
     settings: {
       ...settings,
       backgroundImage: "",
@@ -408,6 +430,28 @@ export function createRenderSnapshot(state = DEFAULT_STATE, { frequentSnapshot =
     settingsModifiedAt: Number(source?.settingsModifiedAt) || 0,
     updatedAt: Number(source?.updatedAt) || 0
   };
+}
+
+export function sessionRenderCoreMatchesState(shared, state) {
+  if (!shared || !state) return false;
+  const candidate = createRenderSnapshot(state, { frequentSnapshot: shared.firstPaint?.frequent ?? null });
+  // Adjust only the throwaway candidate. A matching ID alone cannot vouch for pixels.
+  function align(items, peers) {
+    items.forEach((item, index) => {
+      const peer = peers?.[index];
+      if (item.items) return align(item.items, peer?.items);
+      if (!peer || item.image === peer.image || item.localImageAssetId !== peer.localImageAssetId) return;
+      const full = item.image ? item : peer;
+      const compact = item.image ? peer : item;
+      if (compact.image === "" && compact.imageDeferred === true && full.imageDeferred === false &&
+          full.image && verifiedLocalAssetValues.get(item.localImageAssetId) === full.image) {
+        item.image = peer.image;
+        item.imageDeferred = peer.imageDeferred;
+      }
+    });
+  }
+  align(candidate.shortcuts, shared.shortcuts);
+  return jsonValueEqual(candidate, shared);
 }
 
 function validHttpUrl(value) {

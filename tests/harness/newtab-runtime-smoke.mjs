@@ -274,6 +274,12 @@ globalThis.browser = {
 };
 
 const constants = await import(`${pathToFileURL(path.join(root, `dist/${browserName}/core/constants.js`)).href}?smoke-seed=${process.pid}`);
+if (process.argv[4] === "--preview-1330100") {
+  const { exercisePreview } = await import("./preview-1330100.mjs");
+  await exercisePreview(process.argv[5], { root, browserName, constants, local, session, listeners });
+  console.log("preview scenario passed");
+  process.exit(0);
+}
 if (process.argv[4] === "--integrity-133099") {
   const { exercise } = await import("./newtab-integrity-133099.mjs");
   const result = await exercise(process.argv[5], { root, browserName, constants, FakeElement, byId, local, session, listeners });

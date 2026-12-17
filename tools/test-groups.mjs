@@ -7,6 +7,7 @@ const GROUPS = Object.freeze({
   startup: {
     description: "Startup, first-paint, generated New Tab readiness and appearance lifecycle",
     patterns: [
+      /(?:startup|sync)-performance-1330100\.test\.mjs$/i,
       /(?:storage|newtab)-integrity-133099\.test\.mjs$/i,
       /modernization-slice17-133097\.test\.mjs$/i,
       /modernization-slice16-133097\.test\.mjs$/i,
@@ -78,6 +79,7 @@ const GROUPS = Object.freeze({
   newtab: {
     description: "New Tab UI, Settings, Spaces, folders, Frequently Visited and presentation",
     patterns: [
+      /startup-performance-1330100\.test\.mjs$/i,
       /modernization-slice17-133097\.test\.mjs$/i,
       /modernization-slice16-133097\.test\.mjs$/i,
       /modernization-slice15-133097\.test\.mjs$/i,
@@ -190,6 +192,7 @@ const GROUPS = Object.freeze({
   sync: {
     description: "Normal Sync, concurrent writes, profile state, distributed merge and journals",
     patterns: [
+      /sync-performance-1330100\.test\.mjs$/i,
       /storage-integrity-133099\.test\.mjs$/i,
       /corrective-133097-clock-poison\.test\.mjs$/i,
       /stage2d-64-ledger-repair\.test\.mjs$/i,
@@ -373,6 +376,7 @@ const GROUPS = Object.freeze({
   core: {
     description: "Core state/storage utilities and cross-cutting model invariants",
     patterns: [
+      /(?:startup|sync)-performance-1330100\.test\.mjs$/i,
       /storage-integrity-133099\.test\.mjs$/i,
       /modernization-slice8-133097\.test\.mjs$/i,
       /stage2b-atomic-import-133062\.test\.mjs$/i,

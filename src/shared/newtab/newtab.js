@@ -87,7 +87,7 @@ import {
   learnedArtworkDisposition,
   learnedArtworkMayReplace
 } from "../core/artwork-policy.js";
-import { clearSessionFrequentlyVisitedSuppression, createRenderSnapshot, ensureLocalStorage, createPersistedWriteBaseline, getSessionRenderCacheStatus, hydrateBackgroundLocalAssetNormalized, hasVerifiedLocalAsset, hydrateDeferredFolderLocalAssetsNormalized, hydrateFolderLocalAssetsNormalized, hydrateLocalAssetsForSpaceNormalized, hydratePersistedState, materializeLocalStorage, rawStateMultipleSpacesEnabled, releaseLocalAssetsForSpaceNormalized, readLocalStorageRaw, readSessionRenderCache, updateSessionFrequentlyVisitedSnapshot, warmSessionRenderCache, writeActiveSpace, updateLocalMeta, writeLocalState, writeLocalStateWithBaseline, enrichShortcutNameIfUnchanged } from "../core/storage.js";
+import { clearSessionFrequentlyVisitedSuppression, sessionRenderCoreMatchesState, ensureLocalStorage, createPersistedWriteBaseline, getSessionRenderCacheStatus, hydrateBackgroundLocalAssetNormalized, hasVerifiedLocalAsset, hydrateDeferredFolderLocalAssetsNormalized, hydrateFolderLocalAssetsNormalized, hydrateLocalAssetsForSpaceNormalized, hydratePersistedState, hydratePersistedStateWithMemo, materializeLocalStorage, rawStateMultipleSpacesEnabled, releaseLocalAssetsForSpaceNormalized, readLocalStorageRaw, readSessionRenderCache, updateSessionFrequentlyVisitedSnapshot, warmSessionRenderCache, writeActiveSpace, updateLocalMeta, writeLocalState, writeLocalStateWithBaseline, enrichShortcutNameIfUnchanged } from "../core/storage.js";
 import {
   cleanupLegacyWebOriginPermissions,
   hasTopSitesPermission,
@@ -910,35 +910,16 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
     }, 0);
   }
 
-  function sessionRenderCoreMatchesState(sessionSnapshot, currentState) {
-    if (!sessionSnapshot || typeof sessionSnapshot !== "object" || !currentState) return false;
-    try {
-      // Reuse the session-owned device-local FV projection only to remove that
-      // field from this comparison. Every structural/Space/artwork field must
-      // match the shared session truth before this page may rewrite localStorage.
-      const candidate = createRenderSnapshot(currentState, {
-        frequentSnapshot: sessionSnapshot.firstPaint?.frequent ?? null
-      });
-      return stableStringify(candidate) === stableStringify(sessionSnapshot);
-    } catch {
-      return false;
-    }
-  }
-
   async function sharedSessionCoreMatchesState(currentState, { retryOnce = false } = {}) {
-    const readShared = async () => {
+    const matches = async () => {
       const result = await browser.storage.session?.get?.(SESSION_RENDER_STATE_KEY);
-      return result?.[SESSION_RENDER_STATE_KEY] || null;
+      return sessionRenderCoreMatchesState(result?.[SESSION_RENDER_STATE_KEY], currentState);
     };
-    let shared = await readShared();
-    if (!sessionRenderCoreMatchesState(shared, currentState) && retryOnce) {
-      // A storage.local commit and its session projection are separate IPC
-      // operations. Give the persistence boundary one short chance to publish
-      // before withholding this disposable page-owned cache.
-      await new Promise(resolve => setTimeout(resolve, 24));
-      shared = await readShared();
-    }
-    return sessionRenderCoreMatchesState(shared, currentState);
+    if (await matches()) return true;
+    if (!retryOnce) return false;
+    // Local and session writes are separate. Allow one short publication delay.
+    await new Promise(resolve => setTimeout(resolve, 24));
+    return matches();
   }
 
   function pageManifestStateStillCurrent(stateSnapshot, generation = null) {
@@ -961,7 +942,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
           const module = await loadRenderManifestModule();
           if (!pageManifestStateStillCurrent(stateSnapshot)) return;
           if (!(await sharedSessionCoreMatchesState(stateSnapshot))) return;
-          module.persistRenderManifest(stateSnapshot, metaSnapshot);
+          if (pageManifestStateStillCurrent(stateSnapshot)) module.persistRenderManifest(stateSnapshot, metaSnapshot);
         } catch {}
       })();
     }, 0);
@@ -984,10 +965,12 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
     const metaSnapshot = currentMeta;
     scheduleIdleWork(async () => {
       try {
+        if (!pageManifestStateStillCurrent(stateSnapshot, generation)) return;
         const module = await loadRenderManifestModule();
         await module.refreshRenderManifestPreviews(stateSnapshot, metaSnapshot, {
           shouldCommit: async () => pageManifestStateStillCurrent(stateSnapshot, generation) &&
-            await sharedSessionCoreMatchesState(stateSnapshot)
+            await sharedSessionCoreMatchesState(stateSnapshot) &&
+            pageManifestStateStillCurrent(stateSnapshot, generation)
         });
       } catch {}
     }, 900);
@@ -1005,11 +988,12 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
         // so an older open tab cannot overwrite a newer structural projection.
         const refreshed = await module.refreshRenderManifestPreviews(stateSnapshot, metaSnapshot, {
           shouldCommit: async () => pageManifestStateStillCurrent(stateSnapshot, generation) &&
-            await sharedSessionCoreMatchesState(stateSnapshot)
+            await sharedSessionCoreMatchesState(stateSnapshot) &&
+            pageManifestStateStillCurrent(stateSnapshot, generation)
         });
         if (refreshed || !pageManifestStateStillCurrent(stateSnapshot, generation)) return;
         if (!(await sharedSessionCoreMatchesState(stateSnapshot))) return;
-        module.persistRenderManifest(stateSnapshot, metaSnapshot);
+        if (pageManifestStateStillCurrent(stateSnapshot, generation)) module.persistRenderManifest(stateSnapshot, metaSnapshot);
       } catch {}
     }).catch(() => {});
   }
@@ -2528,7 +2512,8 @@ ${site.url}`;
     // so a session-cache paint can never publish stale migration data.
     if (initializeThemeWallpaperDimsForState(state)) {
       state = normalizeState(state);
-      void saveState().catch(error => {
+      // This migration advances the revision and invalidates the first preview task.
+      void saveState().then(() => scheduleRenderPreviewRefresh(state, meta)).catch(error => {
         console.warn(`${PRODUCT_NAME}: could not persist theme wallpaper darkness migration`, error);
       });
     }
@@ -8192,9 +8177,10 @@ ${t("clearSyncWarning")}`, { danger: true });
           try {
             // Only hydrate the currently visible Space. Inactive refs remain in
             // state and are resolved when that Space is actually selected.
-            const hydratedRaw = await hydratePersistedState(stateChange.newValue, { spaceIds: [state.activeSpaceId] });
-            if (changeGeneration !== persistedStateChangeGeneration) return;
-            let incoming = normalizeState(hydratedRaw);
+            const isCurrent = () => changeGeneration === persistedStateChangeGeneration;
+            const read = await hydratePersistedStateWithMemo(stateChange.newValue, { spaceIds: [state.activeSpaceId], isCurrent });
+            if (!read || !isCurrent()) return;
+            let incoming = normalizeState(read.hydratedRaw, read.assetIdMemo);
             incoming = selectActiveSpaceNormalized(incoming, state.activeSpaceId);
             if (tryApplyDeviceArtworkOnlyChange(incoming, state)) {
               // Advance the baseline only after adoption.

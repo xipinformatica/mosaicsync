@@ -36,6 +36,9 @@ import {
   LOCAL_ICON_RECOVERY_QUEUE_KEY,
   LOCAL_ICON_RECOVERY_STATUS_KEY,
   LOCAL_MAINTENANCE_MIGRATIONS_KEY,
+  LOCAL_META_KEY,
+  LOCAL_PENDING_CROSS_SPACE_SYNC_PREFIX,
+  LOCAL_PENDING_SYNC_MUTATION_KEY,
   LOCAL_SYNC_DIAGNOSTICS_KEY,
   LOCAL_SYNC_DELETION_EVIDENCE_KEY,
   LOCAL_SYNC_CONTINUITY_KEY,
@@ -191,6 +194,7 @@ export function startBackground(adapter) {
 
   let queue = Promise.resolve();
   let foregroundReconcileInFlight = null;
+  let startupReconcileInFlight = null;
   const ignoredLocalStateSignatures = new Map();
   const expectedSyncChanges = new Map();
   const deliveredCoreEvidence = new Map();
@@ -546,6 +550,9 @@ export function startBackground(adapter) {
   }
 
   function enqueue(task, { persistSyncError = true } = {}) {
+    // Only adjacent New Tab checks can share work. A queued write, reset,
+    // manual check or configuration change always separates two batches.
+    startupReconcileInFlight = null;
     const run = queue.then(task);
     queue = run.catch(async error => {
       console.error(`${PRODUCT_NAME}: background task failed`, error);
@@ -562,6 +569,17 @@ export function startBackground(adapter) {
       }
     });
     return run.catch(error => ({ ok: false, error: error?.message || String(error) }));
+  }
+
+  function enqueueStartupReconcile() {
+    if (startupReconcileInFlight) return startupReconcileInFlight;
+    const run = enqueue(() => reconcileIfNewCommit("newtab-startup"));
+    startupReconcileInFlight = run;
+    const release = () => {
+      if (startupReconcileInFlight === run) startupReconcileInFlight = null;
+    };
+    void run.then(release, release);
+    return run;
   }
 
   async function enqueueForegroundReconcile() {
@@ -1235,6 +1253,11 @@ export function startBackground(adapter) {
 
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName === "local") {
+      if (startupReconcileInFlight && (changes[LOCAL_META_KEY] || changes[LOCAL_STATE_KEY] ||
+          changes[LOCAL_PENDING_SYNC_MUTATION_KEY] ||
+          Object.keys(changes).some(key => key.startsWith(LOCAL_PENDING_CROSS_SPACE_SYNC_PREFIX)))) {
+        startupReconcileInFlight = null;
+      }
       const stateChange = changes[LOCAL_STATE_KEY];
       if (!stateChange?.newValue) return;
       // Device-local asset pixels are stored outside LOCAL_STATE_KEY in 1.24.6.
@@ -1298,6 +1321,9 @@ export function startBackground(adapter) {
 
     if (unresolvedChanges.length || overwrittenEvidenceCount) {
       const storageEventAt = Date.now();
+      // The coalesced storage-event job below owns the follow-up, including
+      // changes delivered while a startup read is still in flight.
+      startupReconcileInFlight = null;
       for (const [key, signature] of unresolvedChanges) pendingSyncStorageChanges.set(key, signature);
       pendingSyncStorageOverwrittenEvidence += overwrittenEvidenceCount;
       void noteSyncDiagnostic({
@@ -3834,6 +3860,7 @@ export function startBackground(adapter) {
         return enqueue(() => bootstrapRemote({ waitIfMissing: true }));
       case "mosaicsync:reconcile-if-needed": {
         const reason = syncCheckReason(message.reason);
+        if (reason === "newtab-startup") return enqueueStartupReconcile();
         return reason === "foreground"
           ? enqueueForegroundReconcile()
           : enqueue(() => reconcileIfNewCommit(reason));

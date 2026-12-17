@@ -592,6 +592,16 @@ async function restartBackgroundForStep5Measurement(label) {
 }
 
 
+if (scenario.startsWith("performance-1330100-")) {
+  const { exerciseStartup } = await import("./startup-sync-1330100.mjs");
+  await exerciseStartup(scenario.slice("performance-1330100-".length), {
+    constants, local, sync, events, send, storageCore, stateWith, shortcut,
+    resetStorageStats, waitForStorageStatsToSettle
+  });
+  console.log("startup scenario passed");
+  process.exit(0);
+}
+
 if (scenario === 'neofix-133045-legacy-message-callback') {
   // Simulate Chromium's callback-only MV3 messaging API (versions before
   // Promise-returning listeners were supported). The real background listener

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "scope": "primary-file-classification",
   "note": "One primary kind per test file. Some files contain several assertion kinds; this is NOT a code-coverage or assertion-level estimate.",
-  "totalFiles": 261,
+  "totalFiles": 263,
   "counts": {
     "behavioral": 134,
-    "integration": 45,
+    "integration": 47,
     "static": 81,
     "browser": 1
   },
@@ -955,6 +955,10 @@
       "kind": "static"
     },
     {
+      "file": "tests/startup-performance-1330100.test.mjs",
+      "kind": "integration"
+    },
+    {
       "file": "tests/storage-integrity-133099.test.mjs",
       "kind": "integration"
     },
@@ -969,6 +973,10 @@
     {
       "file": "tests/sync-pending-journal-13202.test.mjs",
       "kind": "behavioral"
+    },
+    {
+      "file": "tests/sync-performance-1330100.test.mjs",
+      "kind": "integration"
     },
     {
       "file": "tests/sync-remote-observation-13201.test.mjs",

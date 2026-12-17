@@ -84,7 +84,7 @@ function personalGridSource(currentState, paintSpaceId) {
 }
 
 function serializeWithinBudget(manifest) {
-  let serialized = JSON.stringify(manifest);
+  const serialized = JSON.stringify(manifest);
   if (serialized.length <= RENDER_MANIFEST_MAX_CHARS) return serialized;
 
   const previewItems = [];
@@ -93,12 +93,15 @@ function serializeWithinBudget(manifest) {
     if (item?.type === "folder") for (const child of item.items || []) visit(child);
   };
   for (const item of manifest.shortcuts || []) visit(item);
-  for (let index = previewItems.length - 1; index >= 0 && serialized.length > RENDER_MANIFEST_MAX_CHARS; index -= 1) {
-    previewItems[index].preview = "";
-    serialized = JSON.stringify(manifest);
+  // Replacing a JSON string with "" removes exactly its escaped contents.
+  // Preserve the reverse eviction order and check the final wire size below.
+  let chars = serialized.length;
+  for (let index = previewItems.length - 1; index >= 0 && chars > RENDER_MANIFEST_MAX_CHARS; index -= 1) {
+    const item = previewItems[index];
+    chars -= JSON.stringify(item.preview).length - 2;
+    item.preview = "";
   }
-
-  return serialized;
+  return JSON.stringify(manifest);
 }
 
 export function persistRenderManifest(currentState, currentMeta, extraPreviews = null) {
