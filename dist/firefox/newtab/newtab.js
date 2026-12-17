@@ -87,7 +87,7 @@ import {
   learnedArtworkDisposition,
   learnedArtworkMayReplace
 } from "../core/artwork-policy.js";
-import { clearSessionFrequentlyVisitedSuppression, createRenderSnapshot, ensureLocalStorage, createPersistedWriteBaseline, getSessionRenderCacheStatus, hydrateBackgroundLocalAssetNormalized, hydrateDeferredFolderLocalAssetsNormalized, hydrateFolderLocalAssetsNormalized, hydrateLocalAssetsForSpaceNormalized, hydratePersistedState, materializeLocalStorage, rawStateMultipleSpacesEnabled, releaseLocalAssetsForSpaceNormalized, readLocalStorageRaw, readSessionRenderCache, updateSessionFrequentlyVisitedSnapshot, warmSessionRenderCache, writeActiveSpace, updateLocalMeta, writeLocalState, writeLocalStateWithBaseline, enrichShortcutNameIfUnchanged } from "../core/storage.js";
+import { clearSessionFrequentlyVisitedSuppression, createRenderSnapshot, ensureLocalStorage, createPersistedWriteBaseline, getSessionRenderCacheStatus, hydrateBackgroundLocalAssetNormalized, hasVerifiedLocalAsset, hydrateDeferredFolderLocalAssetsNormalized, hydrateFolderLocalAssetsNormalized, hydrateLocalAssetsForSpaceNormalized, hydratePersistedState, materializeLocalStorage, rawStateMultipleSpacesEnabled, releaseLocalAssetsForSpaceNormalized, readLocalStorageRaw, readSessionRenderCache, updateSessionFrequentlyVisitedSnapshot, warmSessionRenderCache, writeActiveSpace, updateLocalMeta, writeLocalState, writeLocalStateWithBaseline, enrichShortcutNameIfUnchanged } from "../core/storage.js";
 import {
   cleanupLegacyWebOriginPermissions,
   hasTopSitesPermission,
@@ -1119,6 +1119,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
   let deferredFolderHydrationGeneration = 0;
   function scheduleDeferredFolderHydration() {
     const generation = ++deferredFolderHydrationGeneration;
+    const mutation = stateMutationGeneration;
     const spaceId = state.activeSpaceId;
     const updatedAt = Number(state.updatedAt) || 0;
     scheduleIdleWork(async () => {
@@ -1132,12 +1133,10 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
           batchSize: 12,
           yieldBetween,
           onBatch: async partial => {
-            if (generation !== deferredFolderHydrationGeneration || state.activeSpaceId !== spaceId || Number(state.updatedAt) !== updatedAt) {
+            if (generation !== deferredFolderHydrationGeneration || mutation !== stateMutationGeneration || state.activeSpaceId !== spaceId || Number(state.updatedAt) !== updatedAt) {
               throw new Error("DEFERRED_FOLDER_HYDRATION_CANCELLED");
             }
-            // Make already-fetched pixels available incrementally without forcing
-            // the closed main grid to rerender. If the user opens a folder while
-            // idle hydration is progressing, its current batch is immediately usable.
+            // Publish only batches from this exact working copy.
             state = partial;
             if (activeFolderId && !folderPopover.hidden) {
               const folder = getTopLevelItem(activeFolderId);
@@ -1145,7 +1144,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
             }
           }
         });
-        if (generation !== deferredFolderHydrationGeneration || state.activeSpaceId !== spaceId || Number(state.updatedAt) !== updatedAt) return;
+        if (generation !== deferredFolderHydrationGeneration || mutation !== stateMutationGeneration || state.activeSpaceId !== spaceId || Number(state.updatedAt) !== updatedAt) return;
         state = hydrated;
         startupPhase("deferredFolderArtworkReady");
       } catch (error) {
@@ -5295,10 +5294,7 @@ ${site.url}`;
     shortcutSavePending = true;
 
     try {
-      // Validate every synchronous precondition before starting the optional
-      // all-websites permission request. normalizeShortcutUrl() is synchronous,
-      // so the request still occurs in the original submit user gesture while an
-      // invalid URL or impossible destination now causes zero permission prompts.
+      // Validate before requesting permission in the same gesture.
       const url = normalizeShortcutUrl(shortcutUrl.value);
       const editorSuggestion = shortcutNameSuggestion;
       invalidateShortcutNameSuggestion(); // Save abandons any outstanding optional title request.
@@ -5313,15 +5309,13 @@ ${site.url}`;
           item.id === operationId || (item.type === "folder" && item.items?.some(child => child.id === operationId))
         )
       );
-      if (id && !durableSpaceId) throw new Error(t("operationFailed"));
+      if (id && (!durableSpaceId || (durableSpaceId !== editingSourceSpaceId &&
+          durableSpaceId !== editingDestinationSpaceId))) throw new Error(t("operationFailed"));
       const sourceSpaceId = durableSpaceId || editingSourceSpaceId;
       const switchedToPersistedSpace = sourceSpaceId !== state.activeSpaceId;
       if (switchedToPersistedSpace) state = selectActiveSpaceNormalized(state, sourceSpaceId);
       const record = durableSpaceId ? findShortcutRecord(operationId) : null;
-      // Snapshot the authorization now: a permission granted during this save
-      // is not permission for a speculative name lookup in the same operation.
-      // The name the website already answered for this URL is final: saving it must not
-      // trigger a second lookup that could rename the tile a moment later.
+      // A new grant cannot authorize a speculative lookup in this save.
       const acceptedSuggestion = editorSuggestion?.url === url && editorSuggestion.name === title;
       const mayEnrichAfterSave = !record && !id && shortcutAutomaticName.checked && webAccessGranted && !acceptedSuggestion;
       let savedShortcutId = operationId;
@@ -5339,10 +5333,7 @@ ${site.url}`;
         throw new Error(t("operationFailed"));
       }
 
-      // Saving a new iconless shortcut is a user gesture, so this remains the
-      // one safe moment to request MosaicSync's optional all-websites permission.
-      // Attach rejection handling immediately so a later save failure cannot
-      // leave an abandoned rejecting Promise.
+      // Catch permission errors immediately even if the save fails.
       const shouldRequestWebAccess = state.settings.autoSiteIcons &&
         !pendingShortcutImage && !pendingShortcutBuiltinIcon && !webAccessGranted;
       const webAccessPermissionPromise = shouldRequestWebAccess
@@ -5387,6 +5378,14 @@ ${site.url}`;
           source: pendingShortcutImageSourceKind === "firefox" ? "firefox-import" : "manual",
           modifiedAt: mutationTimestamp
         };
+        // A peer may have replaced the image while this editor stayed open.
+        if (!shortcutArtworkEdited && record.item.url === url) {
+          const saved = record.array[record.index];
+          copyDeviceArtwork(saved, record.item);
+          saved.builtinIcon = record.item.builtinIcon;
+          saved.faviconPreference = record.item.faviconPreference;
+          saved.source = record.item.source;
+        }
         if (record.parentFolder) record.parentFolder.modifiedAt = mutationTimestamp;
       } else {
         const newTopLevelPosition = editingParentFolderId ? 0 : firstEmptyTopLevelPosition(editingPreferredPosition);
@@ -5617,15 +5616,17 @@ ${site.url}`;
       }
     }
     if (!deviceShortcuts.length) return;
+    const origin = state;
+    const candidates = deviceShortcuts.map(shortcut => ({
+      shortcut, url: shortcut.url, kind: shortcut.imageSourceKind, source: shortcut.imageSourceUrl,
+      asset: shortcut.localImageAssetId, preference: shortcut.faviconPreference
+    }));
     if (!(await hasTopSitesPermission())) return;
 
     const sites = await getNativeTopSites({ limit: 100 });
     if (!Array.isArray(sites) || !sites.length) return;
 
-    // Native/browser-history favicons must pass the same raster data-URL
-    // acceptance boundary as persisted MosaicSync artwork. Unsupported formats
-    // (notably SVG) are ignored before they can trigger a save that normalization
-    // would immediately strip again on the next New Tab startup.
+    // Reject unsupported native images before saving.
     const faviconSites = sites.filter(site => site?.url && isAcceptedRasterArtworkDataUrl(site?.favicon));
     const faviconsByUrl = new Map(faviconSites.map(site => [site.url, site.favicon]));
     const faviconsByHost = new Map();
@@ -5639,24 +5640,21 @@ ${site.url}`;
     let changed = false;
     const changedShortcutIds = new Set();
     const changedFolderIds = new Set();
-    for (const shortcut of deviceShortcuts) {
-      let favicon = faviconsByUrl.get(shortcut.url);
+    for (const { shortcut, url, kind, source, asset, preference } of candidates) {
+      let favicon = faviconsByUrl.get(url);
       if (!favicon) {
         try { favicon = faviconsByHost.get(new URL(shortcut.url).hostname.toLowerCase().replace(/^www\./, "")); } catch {}
       }
       if (!favicon) continue;
-      // The shortcut may have changed while browser-native cache reads were in
-      // flight. Re-evaluate the shared source-ranking policy at commit time so a
-      // late fallback cannot downgrade site-discovered or newly supplied artwork.
-      if (!learnedArtworkMayReplace(shortcut, { sourceKind: "firefox" })) continue;
+      // A deferred image is not missing. Only a successful read can authorize fallback.
+      if (asset && await hasVerifiedLocalAsset(asset).catch(() => true)) continue;
       favicon = await normalizeDeviceFavicon(favicon);
+      if (state !== origin || shortcut.url !== url || shortcut.image || shortcut.builtinIcon ||
+          shortcut.imageSourceKind !== kind || shortcut.imageSourceUrl !== source ||
+          shortcut.localImageAssetId !== asset || shortcut.faviconPreference !== preference ||
+          !state.shortcuts.some(item => item === shortcut || item.items?.includes(shortcut)) ||
+          !learnedArtworkMayReplace(shortcut, { sourceKind: "firefox" })) continue;
       const disposition = learnedArtworkDisposition(shortcut, { sourceKind: "firefox", sourceUrl: "" });
-      if (shortcut.image === favicon &&
-          shortcut.imageSyncKind === "device" &&
-          !shortcut.imageAssetId &&
-          shortcut.imageIsFallback === disposition.imageIsFallback &&
-          shortcut.imageSourceKind === disposition.imageSourceKind &&
-          shortcut.imageSourceUrl === disposition.imageSourceUrl) continue;
       shortcut.image = favicon;
       shortcut.imageSyncData = "";
       shortcut.imageAssetId = "";
@@ -7235,11 +7233,29 @@ ${site.url}`;
 
   async function cacheRemoteImageSource(shortcut) {
     if (shortcut.image || !["remote", "favicon"].includes(shortcut.imageSourceKind) || !shortcut.imageSourceUrl) return false;
-    if (!webAccessGranted && !(await hasWebAccess())) return false;
+    const { url, imageSourceKind: kind, imageSourceUrl: source, localImageAssetId: asset } = shortcut;
+    const space = state.activeSpaceId;
+    const automatic = kind === "favicon";
+    const current = () => state.activeSpaceId === space && findShortcutRecord(shortcut.id)?.item === shortcut &&
+      shortcut.url === url && shortcut.imageSourceKind === kind && shortcut.imageSourceUrl === source &&
+      shortcut.localImageAssetId === asset && !shortcut.image && !shortcut.builtinIcon &&
+      (!automatic || state.settings.autoSiteIcons);
     try {
+      if (!current() || (asset && await hasVerifiedLocalAsset(asset)) || !(await hasWebAccess())) return false;
+      if (automatic) {
+        // The opt-out may already be durable while its storage event is in flight.
+        const raw = await browser.storage.local.get(LOCAL_STATE_KEY);
+        const workspace = raw[LOCAL_STATE_KEY]?.spaces?.[space];
+        const saved = workspace?.settings?.autoSiteIcons && collectWorkspaceShortcutRecords(workspace).get(shortcut.id)?.item;
+        if (!saved || saved.url !== url || saved.imageSourceKind !== kind ||
+            saved.imageSourceUrl !== source || saved.localImageAssetId !== asset || saved.builtinIcon) return false;
+      }
+      if (!current()) return false;
       const blob = await fetchBoundedRemoteImageBlob(shortcut.imageSourceUrl);
-      shortcut.image = await imageBlobToDataUrl(blob, { maxInputBytes: REMOTE_IMAGE_INPUT_MAX_BYTES });
-      if (shortcut.imageSourceKind === "favicon") shortcut.image = await normalizeDeviceFavicon(shortcut.image);
+      let image = await imageBlobToDataUrl(blob, { maxInputBytes: REMOTE_IMAGE_INPUT_MAX_BYTES });
+      if (automatic) image = await normalizeDeviceFavicon(image);
+      if (!current()) return false;
+      shortcut.image = image;
       shortcut.imageSyncData = "";
       shortcut.imageSyncKind = "device";
       shortcut.imageAssetId = "";
@@ -8114,9 +8130,7 @@ ${t("clearSyncWarning")}`, { danger: true });
     if (rawIncoming?.activeSpaceId !== rawPrevious?.activeSpaceId || rawIncoming?.activeSpaceId !== state.activeSpaceId) return false;
     if (localStateSyncClockSignature(state) !== incomingClock || localStateSyncRawSignature(state) !== incomingRawSignature) return false;
 
-    // Current-schema storage values were canonicalized by writeLocalState. The
-    // raw Sync projection above proves the change is display-cache-only, so use
-    // the incoming object directly and avoid a second full image-heavy normalize.
+    // The Sync signatures exclude device preferences. Verify both Spaces below.
     const incoming = rawIncoming;
     // Validate all Spaces before mutating live artwork.
     const validatedSpaces = [];
@@ -8124,6 +8138,8 @@ ${t("clearSyncWarning")}`, { danger: true });
       const currentWorkspace = state.spaces?.[spaceId];
       const incomingWorkspace = incoming.spaces?.[spaceId];
       if (!currentWorkspace || !incomingWorkspace || !sameBackgroundVisuals(currentWorkspace, incomingWorkspace)) return false;
+      if (currentWorkspace.settings.autoSiteIcons !== incomingWorkspace.settings.autoSiteIcons ||
+          currentWorkspace.settings.webAccessPrompted !== incomingWorkspace.settings.webAccessPrompted) return false;
       const currentRecords = collectWorkspaceShortcutRecords(currentWorkspace);
       const incomingRecords = collectWorkspaceShortcutRecords(incomingWorkspace);
       if (currentRecords.size !== incomingRecords.size) return false;
@@ -8170,12 +8186,7 @@ ${t("clearSyncWarning")}`, { danger: true });
 
     const stateChange = changes[LOCAL_STATE_KEY];
     if (stateChange?.newValue) {
-      // Device-local artwork writes deliberately preserve the synchronized
-      // workspace clock. Never suppress a storage event merely because its
-      // updatedAt matches one of this page's own recent writes: a background
-      // favicon update can legitimately carry the same clock but different
-      // local artwork. The device-artwork fast path below is already cheap and
-      // safely absorbs exact own-write echoes without a full render.
+      // Equal clocks can carry new artwork or local preferences, including own-write echoes.
       const changeGeneration = ++persistedStateChangeGeneration;
       void (async () => {
           try {
@@ -8186,9 +8197,7 @@ ${t("clearSyncWarning")}`, { danger: true });
             let incoming = normalizeState(hydratedRaw);
             incoming = selectActiveSpaceNormalized(incoming, state.activeSpaceId);
             if (tryApplyDeviceArtworkOnlyChange(incoming, state)) {
-              // Advance the optimistic-write baseline only after the in-memory
-              // state has actually adopted this storage event. Keeping baseline
-              // and state causally paired is what makes a later rebase correct.
+              // Advance the baseline only after adoption.
               writeBaseline = createPersistedWriteBaseline(stateChange.newValue);
               stateMutationGeneration += 1;
               return;
@@ -8200,10 +8209,7 @@ ${t("clearSyncWarning")}`, { danger: true });
             const previousStateForSettingsRefresh = state;
             stateMutationGeneration += 1;
             state = incoming;
-            // The persisted incoming value becomes the concurrency baseline. Any
-            // still-unpersisted Settings draft is then overlaid as explicit local
-            // intent, so a storage echo cannot erase a debounced edit or make a
-            // stale control manufacture a false local mutation later.
+            // Overlay uncommitted settings on the new durable baseline.
             writeBaseline = createPersistedWriteBaseline(stateChange.newValue);
             applyPendingSettingsDraft();
             const previousFrequentEnabled = frequentlyVisitedEnabled;

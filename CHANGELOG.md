@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.33.0.99
+
+- Protects the last grid slot, concurrent edits and profile upgrades. Rejects backups that exceed the supported grid size.
+- Preserves manually chosen shortcut artwork during folder loading and edits in other tabs.
+- Respects the Automatic site icons setting across tabs and during saved favicon lookups. No new permissions or changes to Sync or Recovery formats.
+
 ## 1.33.0.98
 
 - Opens new tabs with less background interface code to load. Settings, Recovery information and help tips load their extra parts only when needed.

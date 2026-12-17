@@ -30,6 +30,8 @@ import { SPACE_IDS } from "./constants.js";
 
 const ARTWORK_FIELDS = Object.freeze([
   "image",
+  "builtinIcon",
+  "faviconPreference",
   "localImageAssetId",
   "imageSyncData",
   "imageAssetId",
@@ -47,7 +49,7 @@ const BACKGROUND_ASSET_IDENTITY_FIELDS = Object.freeze([
   "backgroundPreset"
 ]);
 
-function jsonValueEqual(left, right) {
+export function jsonValueEqual(left, right) {
   if (left === right) return true;
   if (left == null || right == null) return false;
   if (typeof left !== typeof right) return false;
@@ -106,7 +108,8 @@ function itemIndex(workspace) {
 
 function artworkChanged(baseItem, intendedItem) {
   if (!baseItem || !intendedItem) return baseItem !== intendedItem;
-  return ARTWORK_FIELDS.some(key => baseItem[key] !== intendedItem[key]);
+  // Normalization hashes actual pixels. Loading bytes behind the same ID is not a user edit.
+  return ARTWORK_FIELDS.some(key => key !== "image" && baseItem[key] !== intendedItem[key]);
 }
 
 function copyArtwork(target, source) {
@@ -136,17 +139,14 @@ function applyShortcutArtwork(mergedWorkspace, { baseWorkspace, intendedWorkspac
     const intendedArtworkChanged = intendedItem && artworkChanged(baseItem, intendedItem);
     const latestArtworkChanged = latestItem && artworkChanged(baseItem, latestItem);
 
-    // Device-local artwork is an independent cache. If this mutation explicitly
-    // changed it, keep that change whenever the merged shortcut still refers to
-    // the same URL. This covers custom artwork and local favicon hydration.
-    if (intendedArtworkChanged && intendedRecord && finalRecord.url === intendedRecord.url) {
+    // A delayed automatic lookup must yield to a newer manual choice.
+    const cache = intendedItem?.imageIsFallback || ["firefox", "favicon"].includes(intendedItem?.imageSourceKind);
+    if (intendedArtworkChanged && intendedRecord && finalRecord.url === intendedRecord.url &&
+        !(latestArtworkChanged && cache && latestRecord?.url === finalRecord.url)) {
       copyArtwork(target, intendedItem);
       continue;
     }
 
-    // Conversely, a concurrent tab may have learned a favicon while this tab was
-    // renaming/reordering the same shortcut. Preserve that newer local cache when
-    // this mutation did not touch artwork and the URL did not change.
     if (latestArtworkChanged && latestRecord && finalRecord.url === latestRecord.url) {
       copyArtwork(target, latestItem);
       continue;
@@ -162,8 +162,7 @@ function applyShortcutArtwork(mergedWorkspace, { baseWorkspace, intendedWorkspac
 }
 
 function localBackgroundChanged(baseSettings, intendedSettings) {
-  return (baseSettings?.backgroundImage || "") !== (intendedSettings?.backgroundImage || "") ||
-    (baseSettings?.backgroundLocalAssetId || "") !== (intendedSettings?.backgroundLocalAssetId || "");
+  return (baseSettings?.backgroundLocalAssetId || "") !== (intendedSettings?.backgroundLocalAssetId || "");
 }
 
 function settingsFieldsMatch(leftRecord, rightRecord, fields) {
@@ -172,11 +171,14 @@ function settingsFieldsMatch(leftRecord, rightRecord, fields) {
   return fields.every(key => jsonValueEqual(left[key], right[key]));
 }
 
+function shortcutConflict() {
+  throw Object.assign(new Error("Shortcut changed in another tab."), {
+    code: "STORAGE_LOCAL_WRITE_FAILED", reason: "LOCAL_SHORTCUT_CONFLICT"
+  });
+}
+
 function rebaseWorkspace(baseWorkspace, intendedWorkspace, latestWorkspace) {
-  // A stale caller with no workspace mutation must be a true no-op. Rebuilding
-  // an unchanged workspace through Sync-record materialization can otherwise
-  // advance local bookkeeping clocks that are already semantically represented
-  // by settings-group clocks, creating a false local/Sync signature change.
+  // Preserve the clock on a no-op.
   if (jsonValueEqual(baseWorkspace, intendedWorkspace)) return normalizeWorkspace(latestWorkspace);
 
   const baseState = workspaceAsState(baseWorkspace);
@@ -189,7 +191,9 @@ function rebaseWorkspace(baseWorkspace, intendedWorkspace, latestWorkspace) {
 
   for (const [id, record] of intendedRecords) {
     const previous = baseRecords.get(id);
-    if (!previous || !syncRecordEqual(previous, record)) deltaRecords.set(id, record);
+    if (previous && syncRecordEqual(previous, record)) continue;
+    if (previous && !latestRecords.has(id)) shortcutConflict();
+    deltaRecords.set(id, record);
   }
   for (const [id, previous] of baseRecords) {
     if (intendedRecords.has(id)) continue;
@@ -286,11 +290,35 @@ export function rebaseConcurrentState(baseState, intendedState, latestState) {
   const intended = stampSettingsMutationClocksTrustedNormalized(base, normalizeState(intendedState));
   const latest = stampSettingsMutationClocksTrustedNormalized(base, normalizeState(latestState));
 
-  let merged = latest;
+  // A move is a deletion and insertion in separate workspaces. Reconcile its
+  // artwork once, while both source and destination are still identifiable.
+  const destinations = new Map(SPACE_IDS.map(id => [id, itemIndex(intended.spaces[id])]));
   for (const spaceId of SPACE_IDS) {
-    const workspace = rebaseWorkspace(base.spaces[spaceId], intended.spaces[spaceId], latest.spaces[spaceId]);
-    merged = replaceWorkspaceNormalized(merged, spaceId, workspace);
+    const next = destinations.get(spaceId);
+    const current = itemIndex(latest.spaces[spaceId]);
+    for (const [id, before] of itemIndex(base.spaces[spaceId])) {
+      if (next.has(id)) continue;
+      const to = SPACE_IDS.find(other => other !== spaceId && destinations.get(other).has(id));
+      if (!to) continue;
+      const peer = current.get(id);
+      const moved = destinations.get(to).get(id);
+      if (!peer || peer.type !== before.type || peer.url !== before.url || peer.title !== before.title) shortcutConflict();
+      if (artworkChanged(before, peer)) {
+        if (moved.url !== peer.url || (artworkChanged(before, moved) && artworkChanged(peer, moved))) shortcutConflict();
+        copyArtwork(moved, peer);
+      }
+    }
   }
 
+  let merged = latest;
+  const seen = new Set();
+  for (const spaceId of SPACE_IDS) {
+    const workspace = rebaseWorkspace(base.spaces[spaceId], intended.spaces[spaceId], latest.spaces[spaceId]);
+    for (const id of itemIndex(workspace).keys()) {
+      if (seen.has(id)) shortcutConflict();
+      seen.add(id);
+    }
+    merged = replaceWorkspaceNormalized(merged, spaceId, workspace);
+  }
   return selectActiveSpaceNormalized(merged, intended.activeSpaceId);
 }

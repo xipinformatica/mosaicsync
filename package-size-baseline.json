@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "browsers": {
     "firefox": {
-      "version": "1.33.0.98",
-      "rawBytes": 2736277,
-      "deflatedBytes": 794511,
+      "version": "1.33.0.99",
+      "rawBytes": 2736298,
+      "deflatedBytes": 793948,
       "categories": {
         "assets": {
           "files": 2,
@@ -43,8 +43,8 @@
         },
         "newtab-js": {
           "files": 21,
-          "rawBytes": 527416,
-          "deflatedBytes": 131745
+          "rawBytes": 527663,
+          "deflatedBytes": 131517
         },
         "other": {
           "files": 1,
@@ -58,8 +58,8 @@
         },
         "shared-core": {
           "files": 28,
-          "rawBytes": 327374,
-          "deflatedBytes": 93409
+          "rawBytes": 327148,
+          "deflatedBytes": 93074
         },
         "wallpapers": {
           "files": 29,
@@ -76,8 +76,8 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 386149,
-          "deflatedBytes": 86412
+          "rawBytes": 386396,
+          "deflatedBytes": 86184
         },
         {
           "path": "background/background-core.js",
@@ -112,8 +112,8 @@
         {
           "path": "core/storage.js",
           "category": "shared-core",
-          "rawBytes": 61376,
-          "deflatedBytes": 15872
+          "rawBytes": 60082,
+          "deflatedBytes": 15215
         },
         {
           "path": "newtab/ui-utils.js",
@@ -256,9 +256,9 @@
       ]
     },
     "chrome": {
-      "version": "1.33.0.98",
-      "rawBytes": 2761294,
-      "deflatedBytes": 810266,
+      "version": "1.33.0.99",
+      "rawBytes": 2761315,
+      "deflatedBytes": 809704,
       "categories": {
         "assets": {
           "files": 6,
@@ -278,7 +278,7 @@
         "manifest": {
           "files": 1,
           "rawBytes": 1386,
-          "deflatedBytes": 563
+          "deflatedBytes": 564
         },
         "manifest-localization": {
           "files": 34,
@@ -297,8 +297,8 @@
         },
         "newtab-js": {
           "files": 21,
-          "rawBytes": 527416,
-          "deflatedBytes": 131745
+          "rawBytes": 527663,
+          "deflatedBytes": 131517
         },
         "other": {
           "files": 1,
@@ -312,8 +312,8 @@
         },
         "shared-core": {
           "files": 29,
-          "rawBytes": 342168,
-          "deflatedBytes": 98309
+          "rawBytes": 341942,
+          "deflatedBytes": 97974
         },
         "wallpapers": {
           "files": 29,
@@ -330,8 +330,8 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 386149,
-          "deflatedBytes": 86412
+          "rawBytes": 386396,
+          "deflatedBytes": 86184
         },
         {
           "path": "background/background-core.js",
@@ -366,8 +366,8 @@
         {
           "path": "core/storage.js",
           "category": "shared-core",
-          "rawBytes": 61376,
-          "deflatedBytes": 15872
+          "rawBytes": 60082,
+          "deflatedBytes": 15215
         },
         {
           "path": "newtab/ui-utils.js",

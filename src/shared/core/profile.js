@@ -144,6 +144,7 @@ async function sha256Hex(text) {
 
 function canonicalProfileV2(state) {
   const normalized = repairProfileRecordIds(state);
+  assertTopLevelProfileCapacity(normalized);
   const projection = projectStateToLocalAssets(normalized);
   const missing = [...projection.referencedIds].filter(assetId => !projection.assets.has(assetId));
   if (missing.length) throw codedError(ERROR_CODES.PROFILE_ASSETS_INCOMPLETE, "MosaicSync profile assets are not fully materialized.");

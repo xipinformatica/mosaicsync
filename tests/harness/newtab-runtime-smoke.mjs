@@ -274,6 +274,12 @@ globalThis.browser = {
 };
 
 const constants = await import(`${pathToFileURL(path.join(root, `dist/${browserName}/core/constants.js`)).href}?smoke-seed=${process.pid}`);
+if (process.argv[4] === "--integrity-133099") {
+  const { exercise } = await import("./newtab-integrity-133099.mjs");
+  const result = await exercise(process.argv[5], { root, browserName, constants, FakeElement, byId, local, session, listeners });
+  console.log(JSON.stringify(result));
+  process.exit(0);
+}
 const seededState = structuredClone(constants.DEFAULT_STATE);
 seededState.spaces.personal.settings.frequentlyVisitedEnabled = true;
 seededState.spaces.personal.settings.frequentlyVisitedCount = 5;

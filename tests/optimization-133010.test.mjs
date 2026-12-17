@@ -77,7 +77,7 @@ test("1.33.0.10 frozen Step-5A measurements remain reproducible on later Snow Le
     // two local reads, two local writes, and the conditional rollback remove
     // are gone. The single atomic profile write already existed.
     "local.remove": frozen.directStorageCallSites.byOperation["local.remove"],
-    "local.set": frozen.directStorageCallSites.byOperation["local.set"],
+    "local.set": frozen.directStorageCallSites.byOperation["local.set"] - 1, // .99 includes the first Spaces backup in the migration write
     // Stage 2D adds two atomic journal/metadata persistence helpers. These
     // execute only on deletions and explicit reset/import, not routine watches.
     // ED-1 adds one conditional durable recovery read, while .62 removes

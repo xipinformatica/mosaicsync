@@ -7,6 +7,7 @@ const GROUPS = Object.freeze({
   startup: {
     description: "Startup, first-paint, generated New Tab readiness and appearance lifecycle",
     patterns: [
+      /(?:storage|newtab)-integrity-133099\.test\.mjs$/i,
       /modernization-slice17-133097\.test\.mjs$/i,
       /modernization-slice16-133097\.test\.mjs$/i,
       /modernization-slice15-133097\.test\.mjs$/i,
@@ -189,6 +190,7 @@ const GROUPS = Object.freeze({
   sync: {
     description: "Normal Sync, concurrent writes, profile state, distributed merge and journals",
     patterns: [
+      /storage-integrity-133099\.test\.mjs$/i,
       /corrective-133097-clock-poison\.test\.mjs$/i,
       /stage2d-64-ledger-repair\.test\.mjs$/i,
       /stage2e-remote-reset-133069\.test\.mjs$/i,
@@ -278,6 +280,7 @@ const GROUPS = Object.freeze({
   security: {
     description: "Import validation, URL safety, hardening, hostile input and corruption handling",
     patterns: [
+      /(?:storage|newtab)-integrity-133099\.test\.mjs$/i,
       /hardening/i,
       /custom-branding/i,
       /security/i,
@@ -313,6 +316,7 @@ const GROUPS = Object.freeze({
   browser: {
     description: "Generated Firefox/Chromium parity, adapters, permissions and browser-native favicon behavior",
     patterns: [
+      /newtab-integrity-133099\.test\.mjs$/i,
       /modernization-slice10-133097\.test\.mjs$/i,
       /modernization-slice9-133097\.test\.mjs$/i,
       /modernization-slice8-133097\.test\.mjs$/i,
@@ -369,6 +373,7 @@ const GROUPS = Object.freeze({
   core: {
     description: "Core state/storage utilities and cross-cutting model invariants",
     patterns: [
+      /storage-integrity-133099\.test\.mjs$/i,
       /modernization-slice8-133097\.test\.mjs$/i,
       /stage2b-atomic-import-133062\.test\.mjs$/i,
       /neofix-133049\.test\.mjs$/i,

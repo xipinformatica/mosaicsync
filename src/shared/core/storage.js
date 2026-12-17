@@ -43,9 +43,10 @@ import {
   nextMutationTime,
   selectActiveSpaceNormalized,
   stampSettingsMutationClocksTrustedNormalized,
+  visibleTopLevelCapacity,
   uid
 } from "./model.js";
-import { persistedWorkspacePayloadEqual, rebaseConcurrentState } from "./concurrency.js";
+import { jsonValueEqual, persistedWorkspacePayloadEqual, rebaseConcurrentState } from "./concurrency.js";
 import {
   collectDeferredFolderLocalAssetIds,
   collectFolderLocalAssetIds,
@@ -263,6 +264,10 @@ export async function hydrateLocalAssetsForSpaceNormalized(normalizedState, spac
   const id = SPACE_IDS.includes(spaceId) ? spaceId : "personal";
   const { assets } = await readAssetMapForState(normalizedState, { spaceIds: [id] });
   return hydrateStateLocalAssets(normalizedState, assets, { spaceIds: [id] });
+}
+
+export async function hasVerifiedLocalAsset(id) {
+  return (await readAssetMapForState(null, { explicitIds: [id] })).assets.has(id);
 }
 
 export async function hydrateFolderLocalAssetsNormalized(normalizedState, spaceId, folderId) {
@@ -690,7 +695,7 @@ async function withPersistenceWriteLock(callback) {
 async function persistNormalizedState(normalized, {
   crossSpaceSyncIntent = null,
   recordSyncMutation = false,
-  knownIndex = null,
+  migrationRead = null,
   baseState = null,
   beforeWrite = null,
   assetIdMemo = null,
@@ -703,20 +708,21 @@ async function persistNormalizedState(normalized, {
     let rebased = false;
     let effectiveCrossSpaceSyncIntent = crossSpaceSyncIntent;
 
-    // A New Tab can have a stale in-memory copy for a few milliseconds while a
-    // second New Tab commits a different edit. Re-read the compact persisted
-    // state inside the same write lock and rebase only this caller's delta when
-    // its baseline no longer matches. The same read also carries the durable
-    // unsent-mutation journal when this is a Sync-relevant user edit.
+    // Rebase against the latest state under the persistence lock.
     const transactionKeys = [LOCAL_STATE_KEY, LOCAL_ACTIVE_SPACE_KEY];
     if (recordSyncMutation) transactionKeys.push(LOCAL_PENDING_SYNC_MUTATION_KEY);
     if (recordSyncMutation || effectiveCrossSpaceSyncIntent) transactionKeys.push(LOCAL_META_KEY);
+    const legacy = migrationRead?.[LOCAL_STATE_KEY];
+    const needsBackup = legacy && (!legacy.spaces || typeof legacy.spaces !== "object");
+    if (migrationRead) transactionKeys.push(LOCAL_ASSET_INDEX_KEY);
+    if (needsBackup) transactionKeys.push(LOCAL_PRE_SPACES_BACKUP_KEY);
     const transactionRead = await browser.storage.local.get(transactionKeys);
+    if (migrationRead && [LOCAL_STATE_KEY, LOCAL_ACTIVE_SPACE_KEY, LOCAL_ASSET_INDEX_KEY].some(
+      key => !jsonValueEqual(migrationRead[key], transactionRead[key])
+    )) return null;
     const latestRaw = transactionRead[LOCAL_STATE_KEY];
     if (conditionalShortcutName) {
-      // Read, check and patch *inside* the existing persistence lock. Never
-      // rebase a stale complete New Tab state over newer favicon/Sync changes.
-      // A missing cross-context lock cannot certify this optional enrichment.
+      // Conditional enrichment requires a cross-context lock.
       if (!canCollectStale || !latestRaw || typeof latestRaw !== "object") {
         return { state: null, rebased: false, compactBaseline: null, applied: false };
       }
@@ -724,31 +730,20 @@ async function persistNormalizedState(normalized, {
       if (!patched) return { state: null, rebased: false, compactBaseline: null, applied: false };
       finalState = patched;
     }
-    // Explicit whole-profile imports are replacements, not concurrent field
-    // edits. Never merge them with (or silently erase) an update committed by a
-    // second tab after import authority was read. Validate inside the existing
-    // persistence transaction, before any asset/journal/structural write.
+    // A whole-profile replacement must still own its baseline.
     if (requireUnchangedCompactState && !persistedWorkspacePayloadEqual(requireUnchangedCompactState, latestRaw)) {
       const stale = new Error("Profile changed on this device during import. Please retry the import.");
       stale.code = "PROFILE_IMPORT_STALE_BASELINE";
       throw stale;
     }
-    // Callers identify whether an edit is semantically eligible for Normal Sync;
-    // they must not decide whether durable Sync authority is active from cached UI
-    // metadata. Recheck durable meta inside this persistence lock/read so authority
-    // transitions, including first-Sync initialization and disable/reset, determine
-    // whether an eligible edit receives durable pending-journal protection. Adding
-    // LOCAL_META_KEY to the existing get changes no I/O count.
+    // Journal eligibility follows durable authority, including mid-save Sync transitions.
     const durableSyncMeta = transactionRead[LOCAL_META_KEY];
     const durableSyncMetaPresent = Boolean(durableSyncMeta && typeof durableSyncMeta === "object");
     const syncDurabilityActive = !durableSyncMetaPresent || Boolean(
       durableSyncMeta.syncEnabled && durableSyncMeta.syncInitialized
     );
 
-    // Fine-grained Settings clocks are inferred at the persistence boundary. UI
-    // callers continue mutating ordinary settings exactly as before; only groups
-    // whose values changed and whose clock was not already supplied by an
-    // authoritative remote/import state are stamped as local user intent.
+    // Stamp changed settings groups at the persistence boundary.
     finalState = stampSettingsMutationClocksTrustedNormalized(
       normalizeState(baseState || latestRaw || DEFAULT_STATE, assetIdMemo),
       finalState
@@ -758,14 +753,18 @@ async function persistNormalizedState(normalized, {
       if (latestRaw && !persistedWorkspacePayloadEqual(baseState, latestRaw)) {
         finalState = rebaseConcurrentState(baseState, normalized, latestRaw);
         rebased = true;
-
+      }
+      // Check the final grid before callbacks or writes. Allow repair of older overflow.
+      for (const id of SPACE_IDS) {
+        const { shortcuts, settings } = finalState.spaces[id];
+        if (shortcuts.length > visibleTopLevelCapacity(settings) &&
+            shortcuts.length > (latestRaw?.spaces?.[id]?.shortcuts?.length || 0)) {
+          throw Object.assign(localStorageWriteError(), { reason: "LOCAL_GRID_CAPACITY" });
+        }
       }
     }
 
-    // Always derive the cross-Space recovery intent from the latest durable
-    // state inside the write lock, including when no concurrent rebase was
-    // necessary. A prior rejected write can otherwise leave a moved working
-    // copy and omit the source-Space tombstone on retry (XS-1).
+    // Reconstruct moves from durable data so a retry still journals the source deletion.
     if (syncDurabilityActive && effectiveCrossSpaceSyncIntent && typeof effectiveCrossSpaceSyncIntent === "object") {
       const inferDeviceId = intent => {
         for (const side of [intent.destination, intent.source]) {
@@ -794,7 +793,8 @@ async function persistNormalizedState(normalized, {
     if (typeof beforeWrite === "function") await beforeWrite(finalState);
 
     const projection = projectStateToLocalAssets(finalState, assetIdMemo);
-    const previousIndexRaw = knownIndex || (await browser.storage.local.get(LOCAL_ASSET_INDEX_KEY))[LOCAL_ASSET_INDEX_KEY];
+    const previousIndexRaw = migrationRead ? transactionRead[LOCAL_ASSET_INDEX_KEY]
+      : (await browser.storage.local.get(LOCAL_ASSET_INDEX_KEY))[LOCAL_ASSET_INDEX_KEY];
     const previousIndex = normalizeAssetIndex(previousIndexRaw);
     const previousIds = new Set(previousIndex.ids);
     const currentIds = new Set(projection.referencedIds);
@@ -810,18 +810,13 @@ async function persistNormalizedState(normalized, {
       [LOCAL_STATE_KEY]: projection.state,
       [LOCAL_ASSET_INDEX_KEY]: assetIndexValue(currentIds, pendingGcIds)
     };
-    // Profile import must commit device-local branding with the imported layout,
-    // image assets and pending Sync journal in the SAME storage.local.set batch.
-    // A tab close, quota failure or rejected write must never publish branding
-    // alone. Normal shortcut/Settings saves do not touch the branding key.
+    // Publish the pre-Spaces backup atomically with the validated migration.
+    if (needsBackup && !transactionRead[LOCAL_PRE_SPACES_BACKUP_KEY]) {
+      writes[LOCAL_PRE_SPACES_BACKUP_KEY] = latestRaw;
+    }
     if (importedBranding !== null) writes[LOCAL_CUSTOM_BRANDING_KEY] = importedBranding;
 
-    // Content-addressed keys are immutable only when the stored bytes really match
-    // the bytes this state expects. Most assets were already hydrated and verified
-    // in this context, so routine edits take the cache-fast path. A newly introduced
-    // value that reuses an existing ID is read back exactly once: missing/corrupt
-    // bytes are repaired atomically; valid-but-different bytes fail closed as a true
-    // content-address collision instead of silently displaying the wrong pixels.
+    // Verify unknown bytes once. Repair missing data atomically and reject real ID collisions.
     const existingAssetsToVerify = [];
     for (const [assetId, dataUrl] of projection.assets) {
       const key = localAssetStorageKey(assetId);
@@ -1158,7 +1153,7 @@ export async function readLocalStorageRaw() {
   };
 }
 
-export async function materializeLocalStorage(rawRead, { withTimings = false, hydrateAssets = "all", folderChildLimit = Number.POSITIVE_INFINITY } = {}) {
+export async function materializeLocalStorage(rawRead, { withTimings = false, hydrateAssets = "all", folderChildLimit = Number.POSITIVE_INFINITY, retries = 3 } = {}) {
   const result = rawRead?.result && typeof rawRead.result === "object" ? rawRead.result : {};
   const rawState = result[LOCAL_STATE_KEY] || DEFAULT_STATE;
   let compactBaseline = result[LOCAL_STATE_KEY] && typeof result[LOCAL_STATE_KEY] === "object"
@@ -1215,31 +1210,26 @@ export async function materializeLocalStorage(rawRead, { withTimings = false, hy
     Number(rawState?.schemaVersion) !== Number(DEFAULT_STATE.schemaVersion);
   const needsSpacesMigration = Boolean(result[LOCAL_STATE_KEY]) &&
     (!rawState?.spaces || typeof rawState.spaces !== "object");
-  if (needsSpacesMigration) {
-    const legacyBackup = await browser.storage.local.get(LOCAL_PRE_SPACES_BACKUP_KEY);
-    if (!legacyBackup?.[LOCAL_PRE_SPACES_BACKUP_KEY]) {
-      await browser.storage.local.set({ [LOCAL_PRE_SPACES_BACKUP_KEY]: rawState });
-    }
-  }
-
   const index = result[LOCAL_ASSET_INDEX_KEY];
   const assetStoreCurrent = Number(index?.schemaVersion) === LOCAL_ASSET_STORE_SCHEMA_VERSION;
   const needsAssetMigration = !assetStoreCurrent || stateHasInlineLocalAssets(rawState);
   const forcedPersonal = !multipleSpacesEnabled && (rawState?.activeSpaceId === "work" || result[LOCAL_ACTIVE_SPACE_KEY] === "work");
 
   if (!result[LOCAL_STATE_KEY] || needsStateSchemaMigration || needsSpacesMigration || forcedPersonal || needsAssetMigration) {
-    // A legacy inline profile is migrated exactly once. If this New Tab asked for
-    // active-only hydration but the old state was already inline, all original
-    // pixels are still present in rawState and therefore migrate losslessly.
+    // Preserve all inline assets even when loading only the active Space.
     const migrationState = needsAssetMigration && stateHasInlineLocalAssets(rawState)
       ? selectActiveSpaceNormalized(normalizeState(rawState), storedActiveSpaceId)
       : state;
-    await persistNormalizedState(migrationState, { knownIndex: index });
+    const saved = await persistNormalizedState(migrationState, { migrationRead: result });
+    if (!saved) {
+      // Retry outside the lock. Never let a delayed startup overwrite a newer profile.
+      if (retries <= 0) throw localStorageWriteError();
+      return materializeLocalStorage(await readLocalStorageRaw(), {
+        withTimings, hydrateAssets, folderChildLimit, retries: retries - 1
+      });
+    }
     state = migrationState;
-    // Migration is rare; pay the full projection cost here so the next real
-    // mutation still has an exact persisted concurrency baseline. Normal modern
-    // startup reuses the already-compact storage.local bytes instead.
-    compactBaseline = createWriteBaseline(migrationState, assetIdMemo);
+    compactBaseline = saved.compactBaseline;
   }
 
   // Stale content-addressed pixels are non-authoritative, but a failed remove()
