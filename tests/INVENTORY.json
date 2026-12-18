@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "scope": "primary-file-classification",
   "note": "One primary kind per test file. Some files contain several assertion kinds; this is NOT a code-coverage or assertion-level estimate.",
-  "totalFiles": 263,
+  "totalFiles": 264,
   "counts": {
     "behavioral": 134,
-    "integration": 47,
+    "integration": 48,
     "static": 81,
     "browser": 1
   },
@@ -976,6 +976,10 @@
     },
     {
       "file": "tests/sync-performance-1330100.test.mjs",
+      "kind": "integration"
+    },
+    {
+      "file": "tests/sync-positions-1330101.test.mjs",
       "kind": "integration"
     },
     {

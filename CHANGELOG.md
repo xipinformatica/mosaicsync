@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.33.0.101
+
+- Fixes a Sync stall when two devices add shortcuts to the same grid position before exchanging changes.
+- Automatically restores a displaced tile's position when a previously synced layout exactly matches the expected data. Sync keeps waiting if it cannot verify the repair.
+- Identifies which Space would exceed 96 tiles and explains how to make room. The other Space can keep syncing.
+- Includes the new message in all 34 languages. Permissions, profile files and the Sync and Recovery formats are unchanged.
+
 ## 1.33.0.100
 
 - Reduces work when saving previews for large grids and folders.

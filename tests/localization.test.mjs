@@ -12,7 +12,7 @@ for (const browser of ["firefox", "chrome"]) {
     const files = (await readdir(dir)).filter(name => name.endsWith(".js")).sort();
     const en = (await import(`../dist/${browser}/core/i18n-locales/en.js?${Date.now()}`)).MESSAGES;
     const keys = Object.keys(en).sort();
-    assert.equal(keys.length, 495);
+    assert.equal(keys.length, 497);
     const sourceValues = new Map();
     for (const [key,value] of Object.entries(en)) {
       assert.ok(String(value).trim(), `${key}: empty English value`);
@@ -344,7 +344,7 @@ test("language corrective: all 34 locales cover every count key and fixed labels
   assert.deepEqual(countKeys.sort(), ["bookmarksCount", "folderContains", "loadedFirefoxShortcuts", "openedTabsInBackground", "recoveryCleanupComplete", "recoveryConfirmSafeCleanup", "recoveryCopiesSummary", "recoveryDeviceCopyOther", "recoverySafeCleanupDetail", "syncAssetQuotaWarningMany", "syncItemsUsed"].sort());
   for (const locale of ALL_UI_LOCALES) {
     const { MESSAGES } = await import(`../dist/firefox/core/i18n-locales/${locale}.js`);
-    assert.equal(Object.keys(MESSAGES).length, 495, `${locale}: complete catalog`);
+    assert.equal(Object.keys(MESSAGES).length, 497, `${locale}: complete catalog`);
     assert.deepEqual(Object.keys(MESSAGES).filter(k => MESSAGES[k].includes("{count}")).sort(), countKeys, `${locale}: complete count keys`);
     for (const key of ["bookmarksCount", "folderContains", "openedTabsInBackground", "loadedFirefoxShortcuts", "syncItemsUsed", "recoveryCopiesSummary", "recoveryCleanupComplete", "recoveryDeviceCopyOther"]) {
       assert.match(MESSAGES[key], /\{count\}/, `${locale}/${key}: count missing`);

@@ -390,10 +390,21 @@ export function startBackground(adapter) {
     return true;
   }
 
+  // Collision repair can shift a tile in either direction without creating
+  // a new user edit. A serialized tie between these two positions is not
+  // evidence that the displaced position was a newer edit.
+  function sameEditRepositioned(a, b) {
+    return (a?.kind === "shortcut" || a?.kind === "folder") &&
+      Number.isSafeInteger(a.modifiedAt) && a.modifiedAt === b?.modifiedAt && a.position !== b.position &&
+      Number.isInteger(a.position) && a.position >= 0 && Number.isInteger(b?.position) && b.position >= 0 &&
+      syncRecordEqual({ ...a, position: b.position }, b);
+  }
+
   function rememberOverwrittenCoreEvidence(key, oldValue, newValue) {
     const oldDescriptor = coreEvidenceDescriptor(key, oldValue);
     const newDescriptor = coreEvidenceDescriptor(key, newValue);
     if (!oldDescriptor || !newDescriptor || oldDescriptor.spaceId !== newDescriptor.spaceId) return false;
+    if (oldValue.deviceId === newValue.deviceId && sameEditRepositioned(oldValue, newValue)) return false;
     if (stableStringify(oldValue) === stableStringify(newValue)) return false;
     return chooseNewerRecord(newValue, oldValue) === oldValue
       ? rememberDeliveredCoreEvidence(key, oldValue)
@@ -420,7 +431,9 @@ export function startBackground(adapter) {
         continue;
       }
       const winner = chooseNewerRecord(currentValue, entry.value);
-      if (winner === entry.value && stableStringify(currentValue) !== stableStringify(entry.value)) {
+      if (winner === entry.value &&
+          !(currentValue.deviceId === entry.value.deviceId && sameEditRepositioned(currentValue, entry.value)) &&
+          stableStringify(currentValue) !== stableStringify(entry.value)) {
         writes[key] = entry.value;
         writeTokens.set(key, entry);
       } else {
@@ -5969,6 +5982,51 @@ export function startBackground(adapter) {
     return true;
   }
 
+  // Older workers could undo a slot reassignment after committing its
+  // fingerprint. Only replay positions from the already applied, complete
+  // layout. Never generate a new marker or use a Recovery copy here.
+  async function restoreAppliedPositions(spaceId, snapshot, meta, localRecords, localSettings, deletionEvidence) {
+    const { dataset, records } = snapshot;
+    const applied = spaceId === WORK_SPACE_ID ? meta.lastAppliedWorkSyncRevision : meta.lastAppliedSyncRevision;
+    if (typeof dataset.commitId !== "string" || !dataset.commitId || datasetRevision(dataset) !== applied ||
+        typeof dataset.recordFingerprint !== "string" || !dataset.recordFingerprint ||
+        !Number.isFinite(dataset.settingsModifiedAt) || dataset.liveRecordCount !== localRecords.size ||
+        !settingsRecordEqual(snapshot.settings, localSettings)) return false;
+
+    const repaired = new Map(records);
+    const writes = {};
+    const occupied = new Set();
+    let collision = false;
+    for (const [id, local] of localRecords) {
+      const remote = records.get(id);
+      if (!remote || remote.kind === "deleted") return false;
+      if (!remote.parentId) {
+        if (occupied.has(remote.position)) collision = true;
+        occupied.add(remote.position);
+      }
+      if (syncRecordEqual(remote, local)) continue;
+      if (remote.parentId || !sameEditRepositioned(remote, local)) return false;
+      // Preserve the record owner and every field other than the slot.
+      const restored = { ...remote, position: local.position };
+      repaired.set(id, restored);
+      writes[itemKey(id, spaceId)] = restored;
+    }
+    const candidate = { ...snapshot, records: repaired };
+    if (!collision || !hasOwnEnumerable(writes) || !isSnapshotUsable(candidate) ||
+        !ledgerContainsOwnChanges(candidate, localRecords, localSettings, deletionEvidence)) return false;
+
+    // Recheck the entire live ledger, including tombstones, after the async read.
+    const latest = await readSyncSnapshot(null, { includeAssets: false, spaceId });
+    if (stableStringify(latest.dataset) !== stableStringify(dataset) ||
+        stableStringify(latest.settings) !== stableStringify(snapshot.settings) ||
+        latest.records.size !== records.size) return false;
+    for (const [id, record] of records) {
+      if (stableStringify(latest.records.get(id)) !== stableStringify(record)) return false;
+    }
+    await writeSyncItems(writes);
+    return true;
+  }
+
   // Cooperative repair is intentionally stricter than ordinary reconciliation.
   // It cannot infer a complete download from elapsed time or a single browser's
   // read. Distinct participating devices must independently attest to the SAME
@@ -5986,6 +6044,9 @@ export function startBackground(adapter) {
     const localState = workspaceStateNormalized(fullLocalState, spaceId);
     const localRecords = flattenStateNormalized(localState, meta.deviceId);
     const localSettings = makeSettingsRecordNormalized(localState, meta.deviceId);
+    if (await restoreAppliedPositions(spaceId, snapshot, meta, localRecords, localSettings, deletionEvidence)) {
+      return { waiting: true, reason: "applied-positions-restored" };
+    }
     if (!ledgerContainsOwnChanges(snapshot, localRecords, localSettings, deletionEvidence)) {
       return { waiting: true, reason: "local-changes-not-delivered" };
     }
@@ -6031,6 +6092,20 @@ export function startBackground(adapter) {
     await writeLocalMeta(next);
     await ensureSyncWatchAlarm(next);
     return next;
+  }
+
+  // Only for a coherent live merge. Flattening the local layout stamps it
+  // with this device's ID, which must not dislodge a committed slot for the
+  // same edit. Explicit moves change modifiedAt and keep normal precedence.
+  function mergeLiveRecords(localRecords, remoteRecords, dataset) {
+    const merged = mergeRecordMaps(localRecords, remoteRecords);
+    if (typeof dataset?.recordFingerprint === "string" && dataset.recordFingerprint) {
+      for (const [id, local] of localRecords) {
+        const remote = remoteRecords.get(id);
+        if (merged.get(id) === local && sameEditRepositioned(local, remote)) merged.set(id, remote);
+      }
+    }
+    return merged;
   }
 
   async function reconcilePersonal(strategy = "merge") {
@@ -6109,7 +6184,7 @@ export function startBackground(adapter) {
       return { ok: true, meta: refreshed, restored: true };
     }
 
-    let mergedRecords = mergeRecordMaps(localRecords, core.records);
+    let mergedRecords = mergeLiveRecords(localRecords, core.records, snapshot.dataset);
     let mergedSettings = chooseSettings(localSettings, core.settings, localState);
 
     mergedRecords = pruneExpiredTombstones(mergedRecords);
@@ -6265,7 +6340,7 @@ export function startBackground(adapter) {
       return { ok: true, meta: refreshed, restored: true, sourceKind: core.sourceKind };
     }
 
-    let mergedRecords = pruneExpiredTombstones(mergeRecordMaps(localRecords, core.records));
+    let mergedRecords = pruneExpiredTombstones(mergeLiveRecords(localRecords, core.records, snapshot.dataset));
     const mergedSettings = chooseSettings(localSettings, core.settings, localState);
     const combinedAssets = new Map([...(core.assets || new Map()), ...localAssets]);
     const mergedLegacy = stateFromRecords(mergedRecords, mergedSettings, localState, combinedAssets);
@@ -6333,6 +6408,17 @@ export function startBackground(adapter) {
   }
 
 
+  async function reconcileSpace(handler, strategy) {
+    try {
+      return await handler(strategy);
+    } catch (error) {
+      // The local guard rejected this merge before writing. Leave its tiles
+      // intact and let the independent Space finish its own reconciliation.
+      if (strategy !== "merge" || error?.reason !== "LOCAL_GRID_CAPACITY") throw error;
+      return { ok: true, pending: true, reason: "grid-capacity" };
+    }
+  }
+
   async function reconcile(strategy = "merge") {
     const resetGuardMeta = await readLocalMeta();
     if (await guardMissedRemoteReset(resetGuardMeta)) return { ok: true, pending: true, meta: await readLocalMeta(), reason: "intentional-remote-reset" };
@@ -6344,11 +6430,11 @@ export function startBackground(adapter) {
         const meta = await readLocalMeta();
         if (meta.syncEnabled && meta.syncInitialized) await retryPendingCrossSpaceSync(meta);
       }
-      const personal = await reconcilePersonal(strategy);
+      const personal = await reconcileSpace(reconcilePersonal, strategy);
       if (!personal?.ok) return personal;
       // Personal may be waiting for a torn ledger. Work is independent: never
       // block its healthy updates merely because Personal cannot merge yet.
-      const work = await reconcileWork(strategy);
+      const work = await reconcileSpace(reconcileWork, strategy);
       if (!work?.ok) return work;
       const anySpacePending = Boolean(personal.pending || work.pending);
 
@@ -6367,6 +6453,17 @@ export function startBackground(adapter) {
           lastProfileSnapshotPublishedAt: profilePublish.publishedAt || currentMeta.lastProfileSnapshotPublishedAt || 0,
           ...profileProtectionState(profilePublish, currentMeta)
         });
+      }
+
+      if (personal.reason === "grid-capacity" || work.reason === "grid-capacity") {
+        const error = personal.reason === "grid-capacity"
+          ? "Personal · Sync would exceed 96 tiles. Group a new shortcut with another in a folder to resume Sync."
+          : "Work · Sync would exceed 96 tiles. Group a new shortcut with another in a folder to resume Sync.";
+        const blocked = await writeLocalMeta({
+          ...await readLocalMeta(), syncStatus: "error", lastSyncError: error, lastSyncWarning: ""
+        });
+        await ensureSyncWatchAlarm(blocked);
+        return { ok: false, pending: true, reason: "grid-capacity", error, meta: blocked };
       }
 
       if (anySpacePending) {
