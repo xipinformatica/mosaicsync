@@ -39,6 +39,7 @@ function harness({module = null, styles = null} = {}) {
     deferredImport:() => {imports++; return module ? module.promise : Promise.resolve({settingsRefreshDomains});},
     ensureSecondaryStyles: () => {events.push('styles'); return styles ? styles.promise : Promise.resolve();},
     isSettingsOpen:() => !settingsDialog.hidden,
+    bindSettingsControlsOnce() {},
     closeDropChoice:noop,closeFolder:noop,closeDialog:dialog => {dialog.hidden = true;},
     localizeDocument:noop, refreshGridSettingsControls:noop,populateLanguageSelect:noop,
     readShortcutOrderPreference:()=> 'manual',readShortcutUsage:()=>({}),
@@ -128,7 +129,7 @@ test('Slice 17 retains deferred comparator, unchanged version and startup ceilin
   assert.ok(path.moduleEvaluation.staticGraph.rawBytes <= 729000);
   assert.ok(!path.moduleEvaluation.staticGraph.modules.some(m=>m.path==='newtab/settings-refresh-domains.js'));
   assert.ok(path.deferredModules.roots.some(m=>m.root==='newtab/settings-refresh-domains.js'));
-  assert.match(readFileSync('src/shared/core/constants.js','utf8'),/export const VERSION = "1\.33\.0\.101";/);
+  assert.match(readFileSync('src/shared/core/constants.js','utf8'),/export const VERSION = "1\.33\.0\.103";/);
 });
 
 test('Slice 17 is in startup, New Tab and release test groups', () => {

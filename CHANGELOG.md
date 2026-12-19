@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.33.0.103
+
+- Fixed a Sync stall after overlapping shortcut swaps with delayed updates in Personal or Work.
+- Deferred secondary Settings and shortcut editor setup until idle time or first use.
+- Skipped the platform lookup on named devices and added startup and two-device regression tests.
+
+## 1.33.0.102
+
+- Saving edits reuses verified artwork and avoids processing the active Space twice.
+- Hidden New Tabs pause optional folder image loading. Opening a folder still requests its missing images immediately.
+- Routine Sync status changes can skip checks for an unchanged New Tab preview.
+- A simple rename in manual order can update one tile while keeping the rest of the grid in place.
+- Keeps the same permissions, artwork quality and profile, Sync and Recovery formats.
+
 ## 1.33.0.101
 
 - Fixes a Sync stall when two devices add shortcuts to the same grid position before exchanging changes.

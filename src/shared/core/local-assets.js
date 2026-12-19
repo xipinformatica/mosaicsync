@@ -144,13 +144,27 @@ export function collectFolderLocalAssetIds(state, { spaceId = DEFAULT_SPACE_ID, 
   return ids;
 }
 
-export function collectDeferredFolderLocalAssetIds(state, { spaceId = DEFAULT_SPACE_ID, visibleChildren = 4 } = {}) {
+export function collectDeferredFolderLocalAssetIds(state, {
+  spaceId = DEFAULT_SPACE_ID, visibleChildren = 4, verifiedAssets = null, foldersByAsset = null
+} = {}) {
   const ids = new Set();
   if (!SPACE_IDS.includes(spaceId)) return ids;
   const skip = Math.max(0, Math.trunc(Number(visibleChildren) || 0));
-  for (const item of state?.spaces?.[spaceId]?.shortcuts || []) {
+  const shortcuts = state?.spaces?.[spaceId]?.shortcuts || [];
+  for (let index = 0; index < shortcuts.length; index++) {
+    const item = shortcuts[index];
     if (item?.type !== "folder") continue;
-    for (const child of (item.items || []).slice(skip)) collectShortcutRefs(child, ids);
+    for (let i = foldersByAsset ? 0 : skip; i < (item.items?.length || 0); i++) {
+      const child = item.items[i];
+      const id = child?.localImageAssetId;
+      if (!isLocalAssetId(id) || (child.image && verifiedAssets?.get(id) === child.image)) continue;
+      // Include preview aliases in the index without scheduling extra reads.
+      if (foldersByAsset) {
+        if (!foldersByAsset.has(id)) foldersByAsset.set(id, []);
+        foldersByAsset.get(id).push(index);
+      }
+      if (i >= skip) ids.add(id);
+    }
   }
   return ids;
 }
@@ -175,7 +189,7 @@ function hydrateShortcut(item, assets, { folderChildLimit = Number.POSITIVE_INFI
   return image === item.image ? item : { ...item, image };
 }
 
-function hydrateWorkspace(workspace, assets, { folderChildLimit = Number.POSITIVE_INFINITY } = {}) {
+function hydrateWorkspace(workspace, assets, { folderChildLimit = Number.POSITIVE_INFINITY, folderIndexes = null } = {}) {
   if (!workspace || typeof workspace !== "object") return workspace;
   const settings = workspace.settings && typeof workspace.settings === "object" ? workspace.settings : {};
   const assetId = isLocalAssetId(settings.backgroundLocalAssetId) ? settings.backgroundLocalAssetId : "";
@@ -184,7 +198,8 @@ function hydrateWorkspace(workspace, assets, { folderChildLimit = Number.POSITIV
 
   const sourceShortcuts = Array.isArray(workspace.shortcuts) ? workspace.shortcuts : [];
   let shortcutsChanged = false;
-  const shortcuts = sourceShortcuts.map(item => {
+  const shortcuts = sourceShortcuts.map((item, index) => {
+    if (folderIndexes && item?.type === "folder" && !folderIndexes.has(index)) return item;
     const hydrated = hydrateShortcut(item, assets, { folderChildLimit });
     if (hydrated !== item) shortcutsChanged = true;
     return hydrated;
@@ -198,7 +213,7 @@ function hydrateWorkspace(workspace, assets, { folderChildLimit = Number.POSITIV
   };
 }
 
-export function hydrateStateLocalAssets(state, assets, { spaceIds = SPACE_IDS, folderChildLimit = Number.POSITIVE_INFINITY } = {}) {
+export function hydrateStateLocalAssets(state, assets, { spaceIds = SPACE_IDS, folderChildLimit = Number.POSITIVE_INFINITY, folderIndexes = null } = {}) {
   const source = state && typeof state === "object" ? state : {};
   const targetIds = new Set(spaceIds.filter(id => SPACE_IDS.includes(id)));
   let spaces = source.spaces || {};
@@ -206,7 +221,7 @@ export function hydrateStateLocalAssets(state, assets, { spaceIds = SPACE_IDS, f
   for (const spaceId of SPACE_IDS) {
     if (!targetIds.has(spaceId)) continue;
     const current = source.spaces?.[spaceId];
-    const hydrated = hydrateWorkspace(current, assets, { folderChildLimit });
+    const hydrated = hydrateWorkspace(current, assets, { folderChildLimit, folderIndexes });
     if (hydrated === current) continue;
     if (!changed) spaces = { ...spaces };
     spaces[spaceId] = hydrated;

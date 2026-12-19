@@ -79,6 +79,7 @@ test("1.33.0.19 rapid Add/Edit Shortcut opens serialize before editor state muta
   let resetCalls = 0;
   const field = () => ({ value: "", hidden: false, disabled: false, checked: false, setAttribute() {}, focus() {} });
   const context = {
+    bindShortcutEditorOnce() {},
     ensureSecondaryStyles() { return styles.promise; },
     shortcutDialog: {
       open: false,

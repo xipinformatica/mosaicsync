@@ -274,6 +274,12 @@ globalThis.browser = {
 };
 
 const constants = await import(`${pathToFileURL(path.join(root, `dist/${browserName}/core/constants.js`)).href}?smoke-seed=${process.pid}`);
+if (process.argv[4] === "--performance-1330102") {
+  const { exercise } = await import("./newtab-performance-1330102.mjs");
+  await exercise(process.argv[5], { root, browserName, constants, FakeElement, byId, local, session, listeners });
+  console.log("performance scenario passed");
+  process.exit(0);
+}
 if (process.argv[4] === "--preview-1330100") {
   const { exercisePreview } = await import("./preview-1330100.mjs");
   await exercisePreview(process.argv[5], { root, browserName, constants, local, session, listeners });
@@ -314,6 +320,13 @@ local.data[constants.LOCAL_META_KEY] = {
   deviceId: "smoke-device",
   deviceName: "Smoke Device"
 };
+
+if (process.argv[4] === "--startup-1330103") {
+  const { exercise } = await import("./startup-1330103.mjs");
+  await exercise(process.argv[5], { root, browserName, constants, FakeElement, byId, local, session });
+  console.log("startup scenario passed");
+  process.exit(0);
+}
 
 // Observe readiness rather than assuming fixed wall-clock delays for dynamic imports.
 // A missing listener must still fail after a bounded timeout, not be skipped.

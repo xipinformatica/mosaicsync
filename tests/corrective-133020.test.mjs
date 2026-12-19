@@ -118,6 +118,7 @@ async function runShortcutRace(firstItem, secondItem) {
   let resetCalls = 0;
   const field = () => ({ value: "", textContent: "", hidden: false, disabled: false, checked: false, setAttribute() {}, focus() {} });
   const context = {
+    bindShortcutEditorOnce() {},
     ensureSecondaryStyles() { return styles.promise; },
     shortcutDialog: { open: false, showModal() { showCalls += 1; if (this.open) throw new Error("InvalidStateError"); this.open = true; } },
     localizeDocument() {}, closeDropChoice() {}, shortcutSyncPrepareGeneration: 0,

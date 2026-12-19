@@ -41,6 +41,7 @@ function makeHarness({deferredModule = null, deferredStyles = null} = {}) {
     deferredImport() {imports++; return deferredModule ? deferredModule.promise : Promise.resolve({settingsRefreshDomains});},
     ensureSecondaryStyles() {calls.push('styles'); return deferredStyles ? deferredStyles.promise : Promise.resolve();},
     isSettingsOpen() {return settingsDialog.hidden === false;},
+    bindSettingsControlsOnce() {},
     closeDropChoice:mark('closeDrop'),closeFolder:mark('closeFolder'),
     closeDialog(dialog) {dialog.hidden = true;calls.push('closeDialog');},
     localizeDocument:mark('localize'),refreshGridSettingsControls:mark('grid'),
@@ -118,7 +119,7 @@ test('Slice 16 remains deferred, retains same version, and does not raise static
   assert.ok(!parsed.moduleEvaluation.staticGraph.modules.some(m=>m.path==='newtab/settings-refresh-domains.js'));
   assert.ok(parsed.deferredModules.roots.some(m=>m.root==='newtab/settings-refresh-domains.js'));
   const constants=readFileSync('src/shared/core/constants.js','utf8');
-  assert.match(constants,/export const VERSION = "1\.33\.0\.101";/);
+  assert.match(constants,/export const VERSION = "1\.33\.0\.103";/);
 });
 
 test('Slice 16 preserves Settings click error-to-toast path and original comparator source', async () => {

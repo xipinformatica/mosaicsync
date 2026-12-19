@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "scope": "primary-file-classification",
   "note": "One primary kind per test file. Some files contain several assertion kinds; this is NOT a code-coverage or assertion-level estimate.",
-  "totalFiles": 264,
+  "totalFiles": 268,
   "counts": {
-    "behavioral": 134,
-    "integration": 48,
+    "behavioral": 135,
+    "integration": 51,
     "static": 81,
     "browser": 1
   },
@@ -675,6 +675,14 @@
       "kind": "integration"
     },
     {
+      "file": "tests/newtab-performance-1330102.test.mjs",
+      "kind": "integration"
+    },
+    {
+      "file": "tests/newtab-startup-1330103.test.mjs",
+      "kind": "integration"
+    },
+    {
       "file": "tests/optimization-12414.test.mjs",
       "kind": "behavioral"
     },
@@ -964,6 +972,14 @@
     },
     {
       "file": "tests/storage-registry.test.mjs",
+      "kind": "behavioral"
+    },
+    {
+      "file": "tests/sync-displacement-1330103.test.mjs",
+      "kind": "integration"
+    },
+    {
+      "file": "tests/sync-displacement-guards-1330103.test.mjs",
       "kind": "behavioral"
     },
     {

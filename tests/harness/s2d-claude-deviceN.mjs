@@ -149,6 +149,32 @@ async function handleCommand(message){
       await send({type:'mosaicsync:get-sync-status'});
       result={ok:true};
     }
+    else if(command==='grid-edit'){
+      // Use the New Tab writer, including the compact baseline and pending journal.
+      const storage=await import(pathToFileURL(resolve(root,'dist',browserName,'core/storage.js')).href);
+      const loaded=await storage.ensureLocalStorage();
+      const before=structuredClone(Object.fromEntries(local.data));
+      const ws=structuredClone(model.workspaceStateNormalized(loaded.state,args.space));
+      const find=id=>ws.shortcuts.find(item=>item.id===id);
+      const x=find(args.id), y=args.swapWith && find(args.swapWith);
+      if(!x || (args.swapWith && !y))throw Error('Missing grid item');
+      const stamp=model.nextMutationTime(ws.updatedAt,x.modifiedAt,y?.modifiedAt);
+      if(y){
+        [x.position,y.position]=[y.position,x.position];
+        y.modifiedAt=stamp;
+      }else if(args.title)x.title=args.title;
+      else throw Error('Expected swap or rename');
+      ws.updatedAt=x.modifiedAt=stamp;
+      const next=model.replaceWorkspaceNormalized(loaded.state,args.space,ws);
+      await storage.writeLocalStateWithBaseline(next,{baseState:loaded.compactBaseline,baseStateIsCompact:true,recordSyncMutation:true});
+      const changes={};
+      for(const [key,value]of local.data){
+        if(JSON.stringify(before[key])!==JSON.stringify(value))changes[key]={oldValue:before[key],newValue:clone(value)};
+      }
+      for(const listener of events.onStorageChanged.listeners)listener(changes,'local');
+      await send({type:'mosaicsync:get-sync-status'});
+      result={ok:true,stamp};
+    }
     else if(command==='mutate'){
       // Stage 2D TEST-ONLY: model a New Tab user edit through the same
       // normalized workspace, logical clocks, local write and onChanged

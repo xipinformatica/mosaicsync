@@ -80,6 +80,7 @@ import {
   validHex
 } from "../core/model.js";
 import { imageDataUrlByteLength as dataUrlByteLength } from "../core/image-data.js";
+import { jsonValueEqual } from "../core/concurrency.js";
 import { ERROR_CODES, isQuotaExceededError } from "../core/errors.js";
 import {
   browserNativeFaviconFallbackNeeded,
@@ -929,20 +930,34 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
       Number(state.settingsModifiedAt) === Number(stateSnapshot.settingsModifiedAt);
   }
 
+  let manifestPublished = false;
+  let manifestRequest = 0;
+  let manifestRemoved = false;
+  function invalidateManifestPublication() {
+    manifestPublished = false;
+    manifestRemoved = true;
+    manifestRequest++;
+    renderManifestGeneration++;
+  }
+
   function scheduleRenderManifestRefresh(currentState = state, currentMeta = meta) {
+    const request = ++manifestRequest;
+    manifestPublished = false;
     const stateSnapshot = currentState;
     const metaSnapshot = currentMeta;
     setTimeout(() => {
       void (async () => {
         try {
-          // Step 2 ownership rule: storage.session is the cross-context fast
-          // structural truth. Every runtime localStorage manifest publication,
-          // including preview refreshes below, is gated by that same truth.
+          // Both session checks guard actual cross-tab publication.
+          if (request !== manifestRequest) return;
           if (!(await sharedSessionCoreMatchesState(stateSnapshot, { retryOnce: true }))) return;
           const module = await loadRenderManifestModule();
-          if (!pageManifestStateStillCurrent(stateSnapshot)) return;
+          if (request !== manifestRequest || !pageManifestStateStillCurrent(stateSnapshot)) return;
           if (!(await sharedSessionCoreMatchesState(stateSnapshot))) return;
-          if (pageManifestStateStillCurrent(stateSnapshot)) module.persistRenderManifest(stateSnapshot, metaSnapshot);
+          if (request !== manifestRequest || !pageManifestStateStillCurrent(stateSnapshot)) return;
+          if (manifestRemoved) module.invalidateManifestWrite();
+          manifestPublished = module.persistRenderManifest(stateSnapshot, metaSnapshot);
+          if (manifestPublished) manifestRemoved = false;
         } catch {}
       })();
     }, 0);
@@ -982,10 +997,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
     const metaSnapshot = currentMeta;
     void loadRenderManifestModule().then(async module => {
       try {
-        // Do not first publish a manifest that knows about new artwork but lacks
-        // its tiny preview. Generate/reuse the preview first. The manifest module
-        // asks this shared-session ownership guard immediately before committing,
-        // so an older open tab cannot overwrite a newer structural projection.
+        // Prepare previews before publishing new artwork. Check session ownership immediately before commit.
         const refreshed = await module.refreshRenderManifestPreviews(stateSnapshot, metaSnapshot, {
           shouldCommit: async () => pageManifestStateStillCurrent(stateSnapshot, generation) &&
             await sharedSessionCoreMatchesState(stateSnapshot) &&
@@ -1101,12 +1113,25 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
   }
 
   let deferredFolderHydrationGeneration = 0;
+  let folderPreloadPaused = false;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && folderPreloadPaused) scheduleDeferredFolderHydration();
+  });
   function scheduleDeferredFolderHydration() {
     const generation = ++deferredFolderHydrationGeneration;
+    folderPreloadPaused = document.hidden === true;
+    if (folderPreloadPaused) return;
     const mutation = stateMutationGeneration;
     const spaceId = state.activeSpaceId;
     const updatedAt = Number(state.updatedAt) || 0;
+    const isCurrent = () => {
+      if (generation !== deferredFolderHydrationGeneration || mutation !== stateMutationGeneration ||
+          state.activeSpaceId !== spaceId || Number(state.updatedAt) !== updatedAt) return false;
+      if (document.hidden) folderPreloadPaused = true;
+      return !folderPreloadPaused;
+    };
     scheduleIdleWork(async () => {
+      if (!isCurrent()) return;
       try {
         const yieldBetween = () => new Promise(resolve => {
           const resume = () => resolve();
@@ -1116,10 +1141,9 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
         const hydrated = await hydrateDeferredFolderLocalAssetsNormalized(state, spaceId, 4, {
           batchSize: 12,
           yieldBetween,
+          isCurrent,
           onBatch: async partial => {
-            if (generation !== deferredFolderHydrationGeneration || mutation !== stateMutationGeneration || state.activeSpaceId !== spaceId || Number(state.updatedAt) !== updatedAt) {
-              throw new Error("DEFERRED_FOLDER_HYDRATION_CANCELLED");
-            }
+            if (!isCurrent()) return;
             // Publish only batches from this exact working copy.
             state = partial;
             if (activeFolderId && !folderPopover.hidden) {
@@ -1128,12 +1152,10 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
             }
           }
         });
-        if (generation !== deferredFolderHydrationGeneration || mutation !== stateMutationGeneration || state.activeSpaceId !== spaceId || Number(state.updatedAt) !== updatedAt) return;
+        if (!isCurrent()) return;
         state = hydrated;
         startupPhase("deferredFolderArtworkReady");
-      } catch (error) {
-        if (error?.message !== "DEFERRED_FOLDER_HYDRATION_CANCELLED") return;
-      }
+      } catch {} // Opening a folder still requests its missing images directly.
     }, 700);
   }
 
@@ -1836,11 +1858,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
       return true;
     }
 
-    // Keep the configured capacity as the stable geometry owner for the life of
-    // this enabled strip. The actual browser-history cardinality remains
-    // session/live-only; invisible padding cells prevent a sparse result (or an
-    // empty result) from collapsing rows underneath an already-painted shortcut
-    // grid without persisting any history-derived count.
+    // Pad sparse results to the configured capacity. History counts stay session-only.
     frequentSitesSection.dataset.frequentLayoutCapacity = String(visibleCount);
     if (list.length === 0) {
       const capacityFragment = document.createDocumentFragment();
@@ -1919,10 +1937,7 @@ ${site.url}`;
     }
     appendFrequentLayoutPlaceholders(fragment, list.length, visibleCount);
 
-    // Keep the previous truthful strip (or the paint-hidden geometry reservation)
-    // until every favicon that will be visible has either decoded or been replaced
-    // by its fallback. Padding cells stay invisible and preserve the configured
-    // responsive row capacity after the real content commits.
+    // Keep the old strip until icons decode or fall back. Invisible padding preserves row geometry.
     await Promise.all(decodeJobs);
     if (generation && generation !== frequentRenderCommitGeneration) return false;
     frequentSitesList.replaceChildren(fragment);
@@ -2278,10 +2293,7 @@ ${site.url}`;
       renderFrequentlyVisited(frequentRenderSnapshot.sites || [], { authoritative: false });
     }
     lastStartupFrequentRender = null;
-    // A warm session already painted valid device-local candidates, so refresh
-    // them after the normal post-paint delay. On a true cold browser start the
-    // session-only candidate key is empty by design; start the live Top Sites read
-    // immediately after authoritative startup instead of adding an avoidable 250ms.
+    // Refresh warm suggestions after paint. On cold start request Top Sites immediately after verification.
     const hasWarmFrequentSites = frequentRenderSnapshot?.enabled === true &&
       Array.isArray(frequentRenderSnapshot.sites) && frequentRenderSnapshot.sites.length > 0;
     scheduleFrequentlyVisitedRefresh(frequentlyVisitedEnabled && !hasWarmFrequentSites ? 0 : 250);
@@ -2328,9 +2340,11 @@ ${site.url}`;
     }, 2500);
   }
 
-  const devicePlatformInfoPromise = Promise.resolve(browser.runtime.getPlatformInfo?.()).catch(() => null);
+  let devicePlatformInfoPromise;
 
   async function suggestedDeviceName() {
+    // A named device never needs this browser call during startup.
+    devicePlatformInfoPromise ??= Promise.resolve().then(() => browser.runtime.getPlatformInfo?.()).catch(() => null);
     const info = await devicePlatformInfoPromise;
     return defaultDeviceName(PLATFORM_ID, info?.os);
   }
@@ -2370,10 +2384,7 @@ ${site.url}`;
       authoritativeReconcileMs: 0
     };
 
-    // The session read began in the head bootstrap and the authoritative local
-    // read began at module start. Deliberately keep heavyweight local
-    // normalization out of flight until the lightweight session/boot projection
-    // has had a chance to paint; only storage IPC overlaps the UI setup.
+    // Overlap only storage reads with setup. Let the session grid paint before local normalization.
     const stateGenerationAtRead = stateMutationGeneration;
     const metaGenerationAtRead = metaMutationGeneration;
 
@@ -2454,10 +2465,7 @@ ${site.url}`;
         .then(() => writeActiveSpace(deviceDefaultSpace));
       void activeSpacePersistQueue.catch(error => console.warn(`${PRODUCT_NAME}: could not persist default Space`, error));
     }
-    // The compact state read from storage.local is already the exact persisted
-    // concurrency baseline. Reuse it instead of projecting/hashing the hydrated
-    // render state during every read-only New Tab startup. writeLocalState still
-    // canonicalizes this baseline on the first real mutation.
+    // The compact local read is the exact optimistic baseline. Avoid hashing the painted copy.
     if ((!writeBaseline || stateMutationGeneration === stateGenerationAtRead) && loaded.compactBaseline) {
       writeBaseline = loaded.compactBaseline;
     }
@@ -2519,6 +2527,16 @@ ${site.url}`;
     }
 
     schedulePostPaintMaintenance();
+
+    // Warm hidden controls only if the visible page has idle time. Opening
+    // either surface always binds it synchronously before it becomes usable.
+    if (!document.hidden && typeof requestIdleCallback === "function") {
+      requestIdleCallback(deadline => {
+        if (document.hidden || deadline.timeRemaining() < 5) return;
+        bindSettingsControlsOnce();
+        if (deadline.timeRemaining() >= 3) bindShortcutEditorOnce();
+      });
+    }
 
     // Device naming is attribution metadata, never a first-paint dependency.
     // Existing installations receive a friendly fallback only after the launcher
@@ -2697,11 +2715,7 @@ ${site.url}`;
   }
 
   async function hydrateSpaceForOwnedOperation(spaceId, isCurrent, preloadBackground = false) {
-    // Local-asset hydration is asynchronous but the live New Tab state remains
-    // authoritative while it is in flight. Never let a result derived from an
-    // older state generation replace a newer storage/UI mutation. If authority
-    // changes, retry against the current state; if the owning UI operation has
-    // been superseded, abandon the result entirely.
+    // Retry hydration if state changes. Abandon it if a newer UI operation takes ownership.
     while (isCurrent()) {
       const sourceState = state;
       const sourceGeneration = stateMutationGeneration;
@@ -2881,10 +2895,7 @@ ${site.url}`;
   }
 
   async function switchActiveSpace(spaceId) {
-    // Settings drafts belong to the Space that was active when the panel opened.
-    // Do not let mouse clicks bypass the same lifecycle guard already used by
-    // keyboard Space switching; otherwise a pending draft can be overlaid onto
-    // the newly selected Space and broad rendering can occur behind Settings.
+    // Settings drafts belong to the original Space. Gate mouse and keyboard switching alike.
     if (isSettingsOpen()) return;
     if (!isMultipleSpacesEnabled() || !SPACE_IDS.includes(spaceId) || spaceId === state.activeSpaceId) return;
     devMark("newtab:space-switch:start");
@@ -2921,11 +2932,9 @@ ${site.url}`;
     updateSpaceSwitcher();
     scheduleFrequentlyVisitedRefresh();
     scheduleAppearanceHintRefresh(state.settings);
-    // The persistent grid cache is Personal-only. Invalidate it synchronously
-    // when moving to Work so a browser close in this same task cannot leave a
-    // stale Personal grid authorized for the next cold start. The normal
-    // post-paint refresh will replace it with a tiny Work-scoped label hint.
+    // Revoke the Personal grid before switching to Work, even if the browser closes this turn.
     if (spaceId === "work") {
+      invalidateManifestPublication();
       try { localStorage.removeItem(RENDER_MANIFEST_KEY); } catch {}
     }
     refreshFirstPaintCaches(state, meta);
@@ -2959,10 +2968,7 @@ ${site.url}`;
   }
 
   async function reAdoptDurableShortcutStateAfterFailure() {
-    // An unsuccessful/ambiguous write may have committed, and another tab may
-    // have committed while our own write waited for the lock. Never roll back
-    // to a pre-operation snapshot: it could erase that other tab's changes.
-    // Re-read the authoritative compact profile and active-Space pointer.
+    // After an ambiguous write, reread durable state and the active pointer to keep concurrent edits.
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const generationAtRead = persistedStateChangeGeneration;
       const raw = await browser.storage.local.get([LOCAL_STATE_KEY, LOCAL_ACTIVE_SPACE_KEY, LOCAL_META_KEY]);
@@ -3494,6 +3500,40 @@ ${site.url}`;
     return item.type === "folder" ? createFolderSlot(item) : createShortcutSlot(item);
   }
 
+  // Only an isolated top-level rename qualifies. Replace the whole slot so
+  // artwork fallbacks, navigation, accessibility and editor closures stay paired.
+  function patchSingleRename(before) {
+    if (!before || !launcherAuthorityVerified || grid.inert || grid.hidden ||
+        activeFolderId || !folderPopover.hidden || isSettingsOpen() || isAwaitingRemote() ||
+        shortcutOrderMode !== "manual" || dragId || crossSpaceDrag || pendingDrop ||
+        bookmarkDrag || frequentDragSite || deferredLauncherRender || deferredLauncherSettings ||
+        before.activeSpaceId !== state.activeSpaceId || !jsonValueEqual(before.settings, state.settings) ||
+        before.shortcuts.length !== state.shortcuts.length ||
+        grid.children.length !== state.settings.columns * state.settings.rows) return false;
+    let renamed = null;
+    for (let i = 0; i < state.shortcuts.length; i++) {
+      const old = before.shortcuts[i], item = state.shortcuts[i];
+      if (old.title === item.title) {
+        if (!jsonValueEqual(old, item)) return false;
+      } else {
+        if (renamed || item.type !== "shortcut" ||
+            !jsonValueEqual({ ...old, title: item.title, modifiedAt: item.modifiedAt }, item)) return false;
+        renamed = item;
+      }
+    }
+    if (!renamed) return false;
+    const slot = grid.children[renamed.position];
+    if (slot?.dataset.id !== renamed.id || slot.dataset.interactive !== "true") return false;
+    const next = createTopLevelSlot(renamed);
+    if (next.dataset.interactive !== "true") return false;
+    const focus = slot.contains(document.activeElement)
+      ? next.querySelector(document.activeElement.matches(".edit-chip") ? ".edit-chip" : ".shortcut-card")
+      : null;
+    slot.replaceWith(next);
+    focus?.focus({ preventScroll: true });
+    return true;
+  }
+
   function shortcutNavigationUrl(item) {
     return safeShortcutNavigationUrl(item?.url);
   }
@@ -3897,10 +3937,7 @@ ${site.url}`;
     } else if (globalThis.__mosaicsyncBuiltinIcons?.append?.(container, builtinIcon)) {
       return;
     } else if (item?.imageDeferred === true) {
-      // Session-render projections deliberately omit larger known artwork.
-      // Preserve that truth as an empty/preview handoff until authoritative
-      // local-asset hydration supplies the pixels; a fallback letter here would
-      // be a loading-state flash rather than a genuine absence of artwork.
+      // Keep pending artwork empty until local hydration to avoid a flash of fallback initials.
       return;
     } else {
       container.append(createFallback(title));
@@ -4251,10 +4288,7 @@ ${site.url}`;
     folderPopover.hidden = false;
     folderPopover.classList.remove("open");
 
-    // Saving a newly-created folder can cause storage.onChanged to render the
-    // grid again before this animation fires. Never position against the stale
-    // detached slot captured before that render: a detached element reports a
-    // zero rectangle and used to send the folder editor to the top-left corner.
+    // A save echo can detach the original anchor before this frame. Resolve its live replacement.
     const positionAgainstLiveAnchor = () => {
       const liveAnchor = resolveLiveFolderAnchor(folder.id, anchorEl);
       if (!liveAnchor) return false;
@@ -4798,6 +4832,7 @@ ${site.url}`;
   async function openShortcutEditor(item = null, parentFolderId = null, preferredPosition = null) {
     await ensureSecondaryStyles();
     if (shortcutDialog.open) return;
+    bindShortcutEditorOnce();
     localizeDocument(shortcutDialog);
     closeDropChoice();
     shortcutSyncPrepareGeneration += 1;
@@ -4939,11 +4974,7 @@ ${site.url}`;
     const image = pendingShortcutImage;
     appendImageOrFallback(imagePreview, image, shortcutTitle.value || "A", pendingShortcutBuiltinIcon);
 
-    // This control is exclusively for user-uploaded local files. A manually
-    // selected detected favicon is also tagged "upload" for ownership but has
-    // a compact faviconPreference; it must not expose the local-file control.
-    // Preserve a legacy checked Sync choice while it is hidden: opening and
-    // saving an old shortcut must never silently remove its synced image.
+    // Hide file controls for detected favicons even when tagged upload. Preserve legacy Sync opt-ins.
     const isLocalUpload = Boolean(image) && pendingShortcutImageSourceKind === "upload" &&
       !pendingShortcutFaviconPreference && !pendingShortcutImageIsFallback;
     if (shortcutSyncImageRow) shortcutSyncImageRow.hidden = !isLocalUpload;
@@ -4978,551 +5009,541 @@ ${site.url}`;
     }
   }
 
-  shortcutAutomaticName.addEventListener("change", applyShortcutNamingMode);
-  shortcutTitle.addEventListener("input", () => {
-    shortcutNameManuallyEdited = true;
-    invalidateShortcutNameSuggestion();
-    updateImagePreview();
-  });
   shortcutImageStyle.addEventListener("change", updateImagePreview);
 
-  chooseDetectedFavicon?.addEventListener("click", () => {
-    let sourceUrl = "";
-    try { sourceUrl = normalizeShortcutUrl(shortcutUrl.value); }
-    catch (error) { showToast(error?.code === "SHORTCUT_URL_CREDENTIALS" ? t("shortcutUrlCredentialsNotAllowed") : localizePresentationError(error, "operationFailed")); return; }
-
-    // Permission request remains directly in the user's click. Candidate discovery
-    // then runs in the background using the exact same bounded image/SVG fetch
-    // primitives as automatic favicon recovery, without changing that resolver.
-    const permissionPromise = webAccessGranted ? Promise.resolve(true) : requestWebAccessFromGesture();
-    const generation = ++detectedFaviconGeneration;
-    detectedFaviconPickerUrl = sourceUrl;
-    detectedFaviconChoices?.replaceChildren();
-    if (detectedFaviconPicker) detectedFaviconPicker.hidden = false;
-    if (detectedFaviconStatus) detectedFaviconStatus.textContent = t("detectingFavicons");
-    chooseDetectedFavicon.disabled = true;
-    chooseDetectedFavicon.setAttribute("aria-expanded", "true");
-
-    void (async () => {
-      let requestId = "";
-      try {
-        const granted = await permissionPromise;
-        if (generation !== detectedFaviconGeneration) return;
-        webAccessGranted = granted === true;
-        if (!state.settings.webAccessPrompted) {
-          state.settings.webAccessPrompted = true;
-          await saveState({ localCacheOnly: true });
-        }
-        // The editor may have closed or its URL may have changed while the
-        // one-time prompt marker was being persisted. Do not launch obsolete
-        // favicon discovery work after that await boundary.
-        if (generation !== detectedFaviconGeneration || sourceUrl !== detectedFaviconPickerUrl) return;
-        if (!webAccessGranted) throw new Error(t("websiteAccessDenied"));
-        requestId = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${generation}-${Math.random().toString(36).slice(2)}`;
-        detectedFaviconRequestId = requestId;
-        const result = await browser.runtime.sendMessage({ type: "mosaicsync:discover-favicon-choices", pageUrl: sourceUrl, requestId });
-        if (detectedFaviconRequestId === requestId) detectedFaviconRequestId = "";
-        if (generation !== detectedFaviconGeneration) return;
-        let currentUrl = "";
-        try { currentUrl = normalizeShortcutUrl(shortcutUrl.value); } catch {}
-        if (currentUrl !== sourceUrl) { resetDetectedFaviconPicker(); return; }
-        if (!result?.ok) {
-          if (result?.error === "permission") throw new Error(t("websiteAccessDenied"));
-          if (result?.error === "discovery-failed") {
-            renderDetectedFaviconChoices([], sourceUrl, { statusText: t("faviconDiscoveryFailed") });
-            return;
-          }
-          throw new Error(t("operationFailed"));
-        }
-        renderDetectedFaviconChoices(result.candidates, sourceUrl);
-      } catch (error) {
-        if (generation !== detectedFaviconGeneration) return;
-        detectedFaviconChoices?.replaceChildren();
-        if (detectedFaviconStatus) detectedFaviconStatus.textContent = localizePresentationError(error, "operationFailed");
-      } finally {
-        if (requestId && detectedFaviconRequestId === requestId) detectedFaviconRequestId = "";
-        if (generation === detectedFaviconGeneration) chooseDetectedFavicon.disabled = false;
-      }
-    })();
-  });
-
-  // Pointerdown precedes the URL blur. Stop abandoned dialogs from contacting
-  // a site merely because Cancel/backdrop/Escape moved focus away from the URL.
-  shortcutDialog.addEventListener("pointerdown", event => {
-    if (event.target === shortcutDialog || event.target?.closest?.('[data-close-dialog="shortcutDialog"]')) {
-      shortcutNameLookupAbandoned = true;
+  let editorEventsBound = false;
+  function bindShortcutEditorOnce() {
+    if (editorEventsBound) return;
+    editorEventsBound = true;
+    shortcutAutomaticName.addEventListener("change", applyShortcutNamingMode);
+    shortcutTitle.addEventListener("input", () => {
+      shortcutNameManuallyEdited = true;
       invalidateShortcutNameSuggestion();
-    }
-  });
-  shortcutDialog.addEventListener("keydown", event => {
-    if (event.key === "Escape") {
-      shortcutNameLookupAbandoned = true;
-      invalidateShortcutNameSuggestion();
-    }
-  }, true);
-  shortcutDialog.addEventListener("cancel", () => {
-    shortcutNameLookupAbandoned = true;
-    invalidateShortcutNameSuggestion();
-  });
-  shortcutUrl.addEventListener("blur", event => {
-    if (shortcutNameLookupAbandoned || event.relatedTarget?.closest?.('[data-close-dialog="shortcutDialog"]')) return;
-    suggestShortcutNameFromUrl(true);
-  });
-  shortcutUrl.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || event.isComposing) return;
-    event.preventDefault(); // URL-first: Enter saves the shortcut, never moves focus to Name.
-    shortcutNameLookupAbandoned = true; // Do not issue a discarded page-title request on blur.
-    shortcutForm.requestSubmit();
-  });
-
-  shortcutUrl.addEventListener("input", () => {
-    shortcutNameLookupAbandoned = false; // Recover after an invalid Enter submission without a dialog close.
-    if (detectedFaviconPickerUrl) resetDetectedFaviconPicker();
-    suggestShortcutNameFromUrl();
-    // The compact preference identifies a candidate discovered for the previous
-    // shortcut URL. Keep the already selected pixels as local custom artwork,
-    // but never send a stale favicon locator for a different site.
-    if (pendingShortcutFaviconPreference) pendingShortcutFaviconPreference = "";
-  });
-
-  chooseBuiltinShortcutIcon?.addEventListener("click", () => {
-    ensureBuiltinShortcutIconPicker();
-    const opening = shortcutBuiltinIconPicker?.hidden !== false;
-    if (shortcutBuiltinIconPicker) shortcutBuiltinIconPicker.hidden = !opening;
-    chooseBuiltinShortcutIcon.setAttribute("aria-expanded", opening ? "true" : "false");
-    if (opening) updateBuiltinShortcutIconSelection();
-  });
-
-  shortcutColorPicker?.addEventListener("click", event => {
-    const button = event.target?.closest?.("[data-shortcut-color]");
-    if (!button || !shortcutColorPicker.contains(button)) return;
-    const value = String(button.dataset.shortcutColor || "");
-    pendingShortcutColorTag = SHORTCUT_COLOR_TAG_KEYS.includes(value) ? value : "";
-    updateShortcutColorSelection();
-  });
-
-  shortcutImageFile.addEventListener("change", async () => {
-    const file = shortcutImageFile.files?.[0];
-    if (!file) return;
-    const generation = ++shortcutSyncPrepareGeneration;
-    const editorShortcutId = shortcutId.value;
-    try {
-      const optimized = await optimizeImageFile(file, {
-        maxWidth: 384,
-        maxHeight: 384,
-        minWidth: 96,
-        minHeight: 96,
-        targetBytes: SHORTCUT_LOCAL_IMAGE_TARGET_BYTES,
-        initialQuality: 0.95,
-        maxInputBytes: 20_000_000
-      });
-      if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || shortcutId.value !== editorShortcutId) return;
-      selectExplicitShortcutArtwork({ image: optimized, sourceKind: "upload" });
-      updateBuiltinShortcutIconSelection();
       updateImagePreview();
-    } catch (error) {
-      if (generation === shortcutSyncPrepareGeneration && shortcutDialog?.open && shortcutId.value === editorShortcutId) {
-        showToast(localizePresentationError(error, "operationFailed"));
-      }
-    } finally {
-      shortcutImageFile.value = "";
-    }
-  });
+    });
 
-  function resetShortcutToAutomaticDiscovery() {
-    shortcutSyncPrepareGeneration += 1;
-    shortcutArtworkEdited = true;
-    resetDetectedFaviconPicker();
-    pendingShortcutImage = "";
-    pendingShortcutSyncData = "";
-    pendingShortcutImageKind = "none";
-    pendingShortcutImageSourceKind = "none";
-    pendingShortcutImageSourceUrl = "";
-    pendingShortcutFaviconPreference = "";
-    pendingShortcutImageIsFallback = false;
-    pendingShortcutBuiltinIcon = "";
-    shortcutImageUrl.value = "";
-    shortcutSyncImage.checked = false;
-    updateBuiltinShortcutIconSelection();
-    updateImagePreview();
-  }
-  clearShortcutImage.addEventListener("click", resetShortcutToAutomaticDiscovery);
-  shortcutAutoDiscover.addEventListener("change", () => {
-    if (shortcutAutoDiscover.checked) resetShortcutToAutomaticDiscovery();
-    else updateImagePreview(); // No unsupported persisted opt-out without manual artwork.
-  });
+    chooseDetectedFavicon?.addEventListener("click", () => {
+      let sourceUrl = "";
+      try { sourceUrl = normalizeShortcutUrl(shortcutUrl.value); }
+      catch (error) { showToast(error?.code === "SHORTCUT_URL_CREDENTIALS" ? t("shortcutUrlCredentialsNotAllowed") : localizePresentationError(error, "operationFailed")); return; }
 
-  openShortcutWebImage?.addEventListener("click", () => {
-    if (!shortcutDialog.open || shortcutWebImageDialog.open) return;
-    localizeDocument(shortcutWebImageDialog);
-    shortcutWebImageDialog.showModal();
-    shortcutImageUrl.focus();
-  });
-  function closeWebImageDialog() {
-    if (shortcutWebImageDialog.open) shortcutWebImageDialog.close();
-  }
-  shortcutWebImageCancel?.addEventListener("click", closeWebImageDialog);
-  shortcutWebImageClose?.addEventListener("click", closeWebImageDialog);
-  shortcutWebImageDialog?.addEventListener("click", event => {
-    if (event.target === shortcutWebImageDialog) closeWebImageDialog();
-  });
-  shortcutWebImageDialog?.addEventListener("close", () => {
-    shortcutSyncPrepareGeneration += 1; // Cancel in-flight image fetches; never apply after dismissal.
-    useShortcutImageUrl.disabled = false;
-  });
+      // Request permission in the click. Use the same bounded discovery as automatic recovery.
+      const permissionPromise = webAccessGranted ? Promise.resolve(true) : requestWebAccessFromGesture();
+      const generation = ++detectedFaviconGeneration;
+      detectedFaviconPickerUrl = sourceUrl;
+      detectedFaviconChoices?.replaceChildren();
+      if (detectedFaviconPicker) detectedFaviconPicker.hidden = false;
+      if (detectedFaviconStatus) detectedFaviconStatus.textContent = t("detectingFavicons");
+      chooseDetectedFavicon.disabled = true;
+      chooseDetectedFavicon.setAttribute("aria-expanded", "true");
 
-  shortcutWebImageForm?.addEventListener("submit", event => {
-    event.preventDefault(); // Enter applies the web image, never saves the shortcut.
-    if (!shortcutWebImageDialog.open || !shortcutDialog.open || useShortcutImageUrl.disabled) return;
-    const generation = ++shortcutSyncPrepareGeneration;
-    const editorShortcutId = shortcutId.value;
-    const source = String(shortcutImageUrl.value || "").trim();
-    let parsed;
-    try {
-      parsed = new URL(source);
-      if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
-    } catch {
-      showToast(t("validWebImageAddress"));
-      return;
-    }
-
-    // Permission request must remain directly inside this user click.
-    const permissionPromise = webAccessGranted ? Promise.resolve(true) : requestWebAccessFromGesture();
-    void (async () => {
-      useShortcutImageUrl.disabled = true;
-      try {
-        const granted = await permissionPromise;
-        if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
-        // Remember the decision either way. A denied web-image request must not
-        // cause the next ordinary shortcut click to show the same all-sites
-        // permission prompt again. The user can explicitly retry in Advanced.
-        webAccessGranted = granted === true;
-        if (!state.settings.webAccessPrompted) {
-          state.settings.webAccessPrompted = true;
-          await saveState({ localCacheOnly: true });
-          if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
+      void (async () => {
+        let requestId = "";
+        try {
+          const granted = await permissionPromise;
+          if (generation !== detectedFaviconGeneration) return;
+          webAccessGranted = granted === true;
+          if (!state.settings.webAccessPrompted) {
+            state.settings.webAccessPrompted = true;
+            await saveState({ localCacheOnly: true });
+          }
+          // Check editor ownership and URL again after saving the prompt decision.
+          if (generation !== detectedFaviconGeneration || sourceUrl !== detectedFaviconPickerUrl) return;
+          if (!webAccessGranted) throw new Error(t("websiteAccessDenied"));
+          requestId = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${generation}-${Math.random().toString(36).slice(2)}`;
+          detectedFaviconRequestId = requestId;
+          const result = await browser.runtime.sendMessage({ type: "mosaicsync:discover-favicon-choices", pageUrl: sourceUrl, requestId });
+          if (detectedFaviconRequestId === requestId) detectedFaviconRequestId = "";
+          if (generation !== detectedFaviconGeneration) return;
+          let currentUrl = "";
+          try { currentUrl = normalizeShortcutUrl(shortcutUrl.value); } catch {}
+          if (currentUrl !== sourceUrl) { resetDetectedFaviconPicker(); return; }
+          if (!result?.ok) {
+            if (result?.error === "permission") throw new Error(t("websiteAccessDenied"));
+            if (result?.error === "discovery-failed") {
+              renderDetectedFaviconChoices([], sourceUrl, { statusText: t("faviconDiscoveryFailed") });
+              return;
+            }
+            throw new Error(t("operationFailed"));
+          }
+          renderDetectedFaviconChoices(result.candidates, sourceUrl);
+        } catch (error) {
+          if (generation !== detectedFaviconGeneration) return;
+          detectedFaviconChoices?.replaceChildren();
+          if (detectedFaviconStatus) detectedFaviconStatus.textContent = localizePresentationError(error, "operationFailed");
+        } finally {
+          if (requestId && detectedFaviconRequestId === requestId) detectedFaviconRequestId = "";
+          if (generation === detectedFaviconGeneration) chooseDetectedFavicon.disabled = false;
         }
-        if (!webAccessGranted) throw new Error(t("websiteAccessDenied"));
-        const blob = await fetchBoundedRemoteImageBlob(parsed.href);
-        if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
-        const image = await imageBlobToDataUrl(blob, { maxInputBytes: REMOTE_IMAGE_INPUT_MAX_BYTES });
-        if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
-        selectExplicitShortcutArtwork({ image, sourceKind: "remote", sourceUrl: parsed.href });
+      })();
+    });
+
+    // Pointerdown precedes the URL blur. Stop abandoned dialogs from contacting
+    // a site merely because Cancel/backdrop/Escape moved focus away from the URL.
+    shortcutDialog.addEventListener("pointerdown", event => {
+      if (event.target === shortcutDialog || event.target?.closest?.('[data-close-dialog="shortcutDialog"]')) {
+        shortcutNameLookupAbandoned = true;
+        invalidateShortcutNameSuggestion();
+      }
+    });
+    shortcutDialog.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        shortcutNameLookupAbandoned = true;
+        invalidateShortcutNameSuggestion();
+      }
+    }, true);
+    shortcutDialog.addEventListener("cancel", () => {
+      shortcutNameLookupAbandoned = true;
+      invalidateShortcutNameSuggestion();
+    });
+    shortcutUrl.addEventListener("blur", event => {
+      if (shortcutNameLookupAbandoned || event.relatedTarget?.closest?.('[data-close-dialog="shortcutDialog"]')) return;
+      suggestShortcutNameFromUrl(true);
+    });
+    shortcutUrl.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault(); // URL-first: Enter saves the shortcut, never moves focus to Name.
+      shortcutNameLookupAbandoned = true; // Do not issue a discarded page-title request on blur.
+      shortcutForm.requestSubmit();
+    });
+
+    shortcutUrl.addEventListener("input", () => {
+      shortcutNameLookupAbandoned = false; // Recover after an invalid Enter submission without a dialog close.
+      if (detectedFaviconPickerUrl) resetDetectedFaviconPicker();
+      suggestShortcutNameFromUrl();
+      // Keep the pixels as local artwork. The locator belongs to the old URL.
+      if (pendingShortcutFaviconPreference) pendingShortcutFaviconPreference = "";
+    });
+
+    chooseBuiltinShortcutIcon?.addEventListener("click", () => {
+      ensureBuiltinShortcutIconPicker();
+      const opening = shortcutBuiltinIconPicker?.hidden !== false;
+      if (shortcutBuiltinIconPicker) shortcutBuiltinIconPicker.hidden = !opening;
+      chooseBuiltinShortcutIcon.setAttribute("aria-expanded", opening ? "true" : "false");
+      if (opening) updateBuiltinShortcutIconSelection();
+    });
+
+    shortcutColorPicker?.addEventListener("click", event => {
+      const button = event.target?.closest?.("[data-shortcut-color]");
+      if (!button || !shortcutColorPicker.contains(button)) return;
+      const value = String(button.dataset.shortcutColor || "");
+      pendingShortcutColorTag = SHORTCUT_COLOR_TAG_KEYS.includes(value) ? value : "";
+      updateShortcutColorSelection();
+    });
+
+    shortcutImageFile.addEventListener("change", async () => {
+      const file = shortcutImageFile.files?.[0];
+      if (!file) return;
+      const generation = ++shortcutSyncPrepareGeneration;
+      const editorShortcutId = shortcutId.value;
+      try {
+        const optimized = await optimizeImageFile(file, {
+          maxWidth: 384,
+          maxHeight: 384,
+          minWidth: 96,
+          minHeight: 96,
+          targetBytes: SHORTCUT_LOCAL_IMAGE_TARGET_BYTES,
+          initialQuality: 0.95,
+          maxInputBytes: 20_000_000
+        });
+        if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || shortcutId.value !== editorShortcutId) return;
+        selectExplicitShortcutArtwork({ image: optimized, sourceKind: "upload" });
         updateBuiltinShortcutIconSelection();
         updateImagePreview();
-        closeWebImageDialog();
-        showToast(t("webImageCached"));
       } catch (error) {
-        if (generation === shortcutSyncPrepareGeneration && shortcutDialog?.open && shortcutWebImageDialog.open && shortcutId.value === editorShortcutId) {
+        if (generation === shortcutSyncPrepareGeneration && shortcutDialog?.open && shortcutId.value === editorShortcutId) {
           showToast(localizePresentationError(error, "operationFailed"));
         }
       } finally {
-        if (generation === shortcutSyncPrepareGeneration && shortcutDialog?.open && shortcutWebImageDialog.open && shortcutId.value === editorShortcutId) {
-          useShortcutImageUrl.disabled = false;
-        }
+        shortcutImageFile.value = "";
       }
-    })();
-  });
+    });
 
-  shortcutSyncImage?.addEventListener("change", () => {
-    const generation = ++shortcutSyncPrepareGeneration;
-    const wantsSync = shortcutSyncImage.checked;
-    if (!pendingShortcutImage || pendingShortcutImageIsFallback) {
-      shortcutSyncImage.checked = false;
-      pendingShortcutSyncData = "";
-      updateImagePreview();
-      return;
-    }
-
-    if (!wantsSync) {
-      pendingShortcutImageKind = "device";
-      pendingShortcutSyncData = "";
+    function resetShortcutToAutomaticDiscovery() {
+      shortcutSyncPrepareGeneration += 1;
       shortcutArtworkEdited = true;
+      resetDetectedFaviconPicker();
+      pendingShortcutImage = "";
+      pendingShortcutSyncData = "";
+      pendingShortcutImageKind = "none";
+      pendingShortcutImageSourceKind = "none";
+      pendingShortcutImageSourceUrl = "";
+      pendingShortcutFaviconPreference = "";
+      pendingShortcutImageIsFallback = false;
+      pendingShortcutBuiltinIcon = "";
+      shortcutImageUrl.value = "";
+      shortcutSyncImage.checked = false;
+      updateBuiltinShortcutIconSelection();
       updateImagePreview();
-      return;
     }
+    clearShortcutImage.addEventListener("click", resetShortcutToAutomaticDiscovery);
+    shortcutAutoDiscover.addEventListener("change", () => {
+      if (shortcutAutoDiscover.checked) resetShortcutToAutomaticDiscovery();
+      else updateImagePreview(); // No unsupported persisted opt-out without manual artwork.
+    });
 
-    // Keep the rich device-local display copy untouched. Only the derivative below
-    // is optimized for Firefox Sync's tiny 100 KB shared allowance. Generation
-    // guards prevent a late result from re-enabling Sync after the user unchecks it,
-    // chooses another image, saves, or opens a different editor.
-    const sourceImage = pendingShortcutImage;
-    shortcutSyncImage.disabled = true;
-    void (async () => {
+    openShortcutWebImage?.addEventListener("click", () => {
+      if (!shortcutDialog.open || shortcutWebImageDialog.open) return;
+      localizeDocument(shortcutWebImageDialog);
+      shortcutWebImageDialog.showModal();
+      shortcutImageUrl.focus();
+    });
+    function closeWebImageDialog() {
+      if (shortcutWebImageDialog.open) shortcutWebImageDialog.close();
+    }
+    shortcutWebImageCancel?.addEventListener("click", closeWebImageDialog);
+    shortcutWebImageClose?.addEventListener("click", closeWebImageDialog);
+    shortcutWebImageDialog?.addEventListener("click", event => {
+      if (event.target === shortcutWebImageDialog) closeWebImageDialog();
+    });
+    shortcutWebImageDialog?.addEventListener("close", () => {
+      shortcutSyncPrepareGeneration += 1; // Cancel in-flight image fetches; never apply after dismissal.
+      useShortcutImageUrl.disabled = false;
+    });
+
+    shortcutWebImageForm?.addEventListener("submit", event => {
+      event.preventDefault(); // Enter applies the web image, never saves the shortcut.
+      if (!shortcutWebImageDialog.open || !shortcutDialog.open || useShortcutImageUrl.disabled) return;
+      const generation = ++shortcutSyncPrepareGeneration;
+      const editorShortcutId = shortcutId.value;
+      const source = String(shortcutImageUrl.value || "").trim();
+      let parsed;
       try {
-        const derivative = await optimizeImageDataUrl(sourceImage, {
-          maxWidth: 128, maxHeight: 128, minWidth: 48, minHeight: 48,
-          targetBytes: SHORTCUT_SYNC_IMAGE_TARGET_BYTES
-        });
-        if (generation !== shortcutSyncPrepareGeneration || !shortcutSyncImage.checked || pendingShortcutImage !== sourceImage) return;
-        pendingShortcutSyncData = derivative;
-        pendingShortcutImageKind = "sync";
-        shortcutArtworkEdited = true;
-      } catch (error) {
-        if (generation !== shortcutSyncPrepareGeneration) return;
+        parsed = new URL(source);
+        if (!["http:", "https:"].includes(parsed.protocol)) throw new Error();
+      } catch {
+        showToast(t("validWebImageAddress"));
+        return;
+      }
+
+      // Permission request must remain directly inside this user click.
+      const permissionPromise = webAccessGranted ? Promise.resolve(true) : requestWebAccessFromGesture();
+      void (async () => {
+        useShortcutImageUrl.disabled = true;
+        try {
+          const granted = await permissionPromise;
+          if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
+          // Remember denials too. Advanced allows an explicit retry.
+          webAccessGranted = granted === true;
+          if (!state.settings.webAccessPrompted) {
+            state.settings.webAccessPrompted = true;
+            await saveState({ localCacheOnly: true });
+            if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
+          }
+          if (!webAccessGranted) throw new Error(t("websiteAccessDenied"));
+          const blob = await fetchBoundedRemoteImageBlob(parsed.href);
+          if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
+          const image = await imageBlobToDataUrl(blob, { maxInputBytes: REMOTE_IMAGE_INPUT_MAX_BYTES });
+          if (generation !== shortcutSyncPrepareGeneration || !shortcutDialog?.open || !shortcutWebImageDialog.open || shortcutId.value !== editorShortcutId) return;
+          selectExplicitShortcutArtwork({ image, sourceKind: "remote", sourceUrl: parsed.href });
+          updateBuiltinShortcutIconSelection();
+          updateImagePreview();
+          closeWebImageDialog();
+          showToast(t("webImageCached"));
+        } catch (error) {
+          if (generation === shortcutSyncPrepareGeneration && shortcutDialog?.open && shortcutWebImageDialog.open && shortcutId.value === editorShortcutId) {
+            showToast(localizePresentationError(error, "operationFailed"));
+          }
+        } finally {
+          if (generation === shortcutSyncPrepareGeneration && shortcutDialog?.open && shortcutWebImageDialog.open && shortcutId.value === editorShortcutId) {
+            useShortcutImageUrl.disabled = false;
+          }
+        }
+      })();
+    });
+
+    shortcutSyncImage?.addEventListener("change", () => {
+      const generation = ++shortcutSyncPrepareGeneration;
+      const wantsSync = shortcutSyncImage.checked;
+      if (!pendingShortcutImage || pendingShortcutImageIsFallback) {
         shortcutSyncImage.checked = false;
+        pendingShortcutSyncData = "";
+        updateImagePreview();
+        return;
+      }
+
+      if (!wantsSync) {
         pendingShortcutImageKind = "device";
         pendingShortcutSyncData = "";
-        showToast(localizePresentationError(error, "operationFailed"));
-      } finally {
-        if (generation === shortcutSyncPrepareGeneration) {
-          shortcutSyncImage.disabled = false;
-          updateImagePreview();
+        shortcutArtworkEdited = true;
+        updateImagePreview();
+        return;
+      }
+
+      // Only compress the Sync derivative. Ignore late results after editor or opt-in changes.
+      const sourceImage = pendingShortcutImage;
+      shortcutSyncImage.disabled = true;
+      void (async () => {
+        try {
+          const derivative = await optimizeImageDataUrl(sourceImage, {
+            maxWidth: 128, maxHeight: 128, minWidth: 48, minHeight: 48,
+            targetBytes: SHORTCUT_SYNC_IMAGE_TARGET_BYTES
+          });
+          if (generation !== shortcutSyncPrepareGeneration || !shortcutSyncImage.checked || pendingShortcutImage !== sourceImage) return;
+          pendingShortcutSyncData = derivative;
+          pendingShortcutImageKind = "sync";
+          shortcutArtworkEdited = true;
+        } catch (error) {
+          if (generation !== shortcutSyncPrepareGeneration) return;
+          shortcutSyncImage.checked = false;
+          pendingShortcutImageKind = "device";
+          pendingShortcutSyncData = "";
+          showToast(localizePresentationError(error, "operationFailed"));
+        } finally {
+          if (generation === shortcutSyncPrepareGeneration) {
+            shortcutSyncImage.disabled = false;
+            updateImagePreview();
+          }
         }
-      }
-    })();
-  });
+      })();
+    });
 
-  shortcutForm.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (shortcutSavePending) return; // Enter repeat/double-submit must not create duplicates.
-    shortcutSavePending = true;
+    shortcutForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (shortcutSavePending) return; // Enter repeat/double-submit must not create duplicates.
+      shortcutSavePending = true;
 
-    try {
-      // Validate before requesting permission in the same gesture.
-      const url = normalizeShortcutUrl(shortcutUrl.value);
-      const editorSuggestion = shortcutNameSuggestion;
-      invalidateShortcutNameSuggestion(); // Save abandons any outstanding optional title request.
-      const title = shortcutTitle.value.trim() || hostLabel(url);
-      const image = pendingShortcutImage;
-      const id = shortcutId.value;
-      const operationId = id || editingNewShortcutId || (editingNewShortcutId = uid());
-      // A write may have landed even if its Promise rejected. On retry, find
-      // that *same id* in either Space, not just the currently painted Space.
-      const durableSpaceId = SPACE_IDS.find(spaceId =>
-        (state.spaces?.[spaceId]?.shortcuts || []).some(item =>
-          item.id === operationId || (item.type === "folder" && item.items?.some(child => child.id === operationId))
-        )
-      );
-      if (id && (!durableSpaceId || (durableSpaceId !== editingSourceSpaceId &&
-          durableSpaceId !== editingDestinationSpaceId))) throw new Error(t("operationFailed"));
-      const sourceSpaceId = durableSpaceId || editingSourceSpaceId;
-      const switchedToPersistedSpace = sourceSpaceId !== state.activeSpaceId;
-      if (switchedToPersistedSpace) state = selectActiveSpaceNormalized(state, sourceSpaceId);
-      const record = durableSpaceId ? findShortcutRecord(operationId) : null;
-      // A new grant cannot authorize a speculative lookup in this save.
-      const acceptedSuggestion = editorSuggestion?.url === url && editorSuggestion.name === title;
-      const mayEnrichAfterSave = !record && !id && shortcutAutomaticName.checked && webAccessGranted && !acceptedSuggestion;
-      let savedShortcutId = operationId;
-      const destinationSpaceId = isMultipleSpacesEnabled() && SPACE_IDS.includes(editingDestinationSpaceId)
-        ? editingDestinationSpaceId
-        : editingSourceSpaceId;
-      const movedAcrossSpaces = destinationSpaceId !== sourceSpaceId;
-      if (movedAcrossSpaces) {
-        const destination = state.spaces?.[destinationSpaceId];
-        if (!destination || destination.shortcuts.length >= visibleTopLevelCapacity(destination.settings)) {
-          throw new Error(t("moveSpaceFailed"));
+      try {
+        // Validate before requesting permission in the same gesture.
+        const url = normalizeShortcutUrl(shortcutUrl.value);
+        const editorSuggestion = shortcutNameSuggestion;
+        invalidateShortcutNameSuggestion(); // Save abandons any outstanding optional title request.
+        const title = shortcutTitle.value.trim() || hostLabel(url);
+        const image = pendingShortcutImage;
+        const id = shortcutId.value;
+        const operationId = id || editingNewShortcutId || (editingNewShortcutId = uid());
+        // After an ambiguous write, find the same ID in either Space before retrying.
+        const durableSpaceId = SPACE_IDS.find(spaceId =>
+          (state.spaces?.[spaceId]?.shortcuts || []).some(item =>
+            item.id === operationId || (item.type === "folder" && item.items?.some(child => child.id === operationId))
+          )
+        );
+        if (id && (!durableSpaceId || (durableSpaceId !== editingSourceSpaceId &&
+            durableSpaceId !== editingDestinationSpaceId))) throw new Error(t("operationFailed"));
+        const sourceSpaceId = durableSpaceId || editingSourceSpaceId;
+        const switchedToPersistedSpace = sourceSpaceId !== state.activeSpaceId;
+        if (switchedToPersistedSpace) state = selectActiveSpaceNormalized(state, sourceSpaceId);
+        const record = durableSpaceId ? findShortcutRecord(operationId) : null;
+        // A new grant cannot authorize a speculative lookup in this save.
+        const acceptedSuggestion = editorSuggestion?.url === url && editorSuggestion.name === title;
+        const mayEnrichAfterSave = !record && !id && shortcutAutomaticName.checked && webAccessGranted && !acceptedSuggestion;
+        let savedShortcutId = operationId;
+        const destinationSpaceId = isMultipleSpacesEnabled() && SPACE_IDS.includes(editingDestinationSpaceId)
+          ? editingDestinationSpaceId
+          : editingSourceSpaceId;
+        const movedAcrossSpaces = destinationSpaceId !== sourceSpaceId;
+        if (movedAcrossSpaces) {
+          const destination = state.spaces?.[destinationSpaceId];
+          if (!destination || destination.shortcuts.length >= visibleTopLevelCapacity(destination.settings)) {
+            throw new Error(t("moveSpaceFailed"));
+          }
         }
-      }
-      if (!record && !editingParentFolderId && !movedAcrossSpaces && firstEmptyTopLevelPosition(editingPreferredPosition) == null) {
-        throw new Error(t("operationFailed"));
-      }
+        if (!record && !editingParentFolderId && !movedAcrossSpaces && firstEmptyTopLevelPosition(editingPreferredPosition) == null) {
+          throw new Error(t("operationFailed"));
+        }
 
-      // Catch permission errors immediately even if the save fails.
-      const shouldRequestWebAccess = state.settings.autoSiteIcons &&
-        !pendingShortcutImage && !pendingShortcutBuiltinIcon && !webAccessGranted;
-      const webAccessPermissionPromise = shouldRequestWebAccess
-        ? Promise.resolve(requestWebAccessFromGesture()).catch(() => false)
-        : null;
+        // Catch permission errors immediately even if the save fails.
+        const shouldRequestWebAccess = state.settings.autoSiteIcons &&
+          !pendingShortcutImage && !pendingShortcutBuiltinIcon && !webAccessGranted;
+        const webAccessPermissionPromise = shouldRequestWebAccess
+          ? Promise.resolve(requestWebAccessFromGesture()).catch(() => false)
+          : null;
 
-      let imageSyncData = pendingShortcutSyncData;
-      const imageSyncKind = image
-        ? (shortcutSyncImage.checked ? "sync" : "device")
-        : (!shortcutArtworkEdited && ["sync", "local"].includes(pendingShortcutImageKind) ? "sync" : "none");
-      if (imageSyncKind === "sync" && image && !imageSyncData) {
-        imageSyncData = await optimizeImageDataUrl(image, {
-          maxWidth: 128, maxHeight: 128, minWidth: 48, minHeight: 48,
-          targetBytes: SHORTCUT_SYNC_IMAGE_TARGET_BYTES
-        });
-      }
-      if (imageSyncKind !== "sync") imageSyncData = "";
+        let imageSyncData = pendingShortcutSyncData;
+        const imageSyncKind = image
+          ? (shortcutSyncImage.checked ? "sync" : "device")
+          : (!shortcutArtworkEdited && ["sync", "local"].includes(pendingShortcutImageKind) ? "sync" : "none");
+        if (imageSyncKind === "sync" && image && !imageSyncData) {
+          imageSyncData = await optimizeImageDataUrl(image, {
+            maxWidth: 128, maxHeight: 128, minWidth: 48, minHeight: 48,
+            targetBytes: SHORTCUT_SYNC_IMAGE_TARGET_BYTES
+          });
+        }
+        if (imageSyncKind !== "sync") imageSyncData = "";
 
-      // Keep user-editable shortcut fields in one place for Add and Edit.
-      // Identity, asset continuity, timestamps and provenance remain branch-owned.
-      const shortcutFields = {
-        type: "shortcut",
-        title,
-        url,
-        builtinIcon: pendingShortcutBuiltinIcon,
-        colorTag: pendingShortcutColorTag,
-        faviconPreference: pendingShortcutFaviconPreference,
-        image,
-        imageSyncData,
-        imageSyncKind,
-        imageSourceKind: pendingShortcutImageSourceKind,
-        imageSourceUrl: pendingShortcutImageSourceUrl,
-        imageIsFallback: pendingShortcutImageIsFallback,
-        imageStyle: shortcutImageStyle.value === "cover" ? "cover" : "contain"
-      };
-      if (record) {
-        const mutationTimestamp = nextMutationTime(state.updatedAt, record.item.modifiedAt, record.parentFolder?.modifiedAt);
-        record.array[record.index] = {
-          ...record.item,
-          ...shortcutFields,
-          imageAssetId: imageSyncKind === "sync" && !shortcutArtworkEdited ? record.item.imageAssetId : "",
-          source: pendingShortcutImageSourceKind === "firefox" ? "firefox-import" : "manual",
-          modifiedAt: mutationTimestamp
+        // Share editable fields. Keep identity, provenance and asset continuity branch-specific.
+        const shortcutFields = {
+          type: "shortcut",
+          title,
+          url,
+          builtinIcon: pendingShortcutBuiltinIcon,
+          colorTag: pendingShortcutColorTag,
+          faviconPreference: pendingShortcutFaviconPreference,
+          image,
+          imageSyncData,
+          imageSyncKind,
+          imageSourceKind: pendingShortcutImageSourceKind,
+          imageSourceUrl: pendingShortcutImageSourceUrl,
+          imageIsFallback: pendingShortcutImageIsFallback,
+          imageStyle: shortcutImageStyle.value === "cover" ? "cover" : "contain"
         };
-        // A peer may have replaced the image while this editor stayed open.
-        if (!shortcutArtworkEdited && record.item.url === url) {
-          const saved = record.array[record.index];
-          copyDeviceArtwork(saved, record.item);
-          saved.builtinIcon = record.item.builtinIcon;
-          saved.faviconPreference = record.item.faviconPreference;
-          saved.source = record.item.source;
-        }
-        if (record.parentFolder) record.parentFolder.modifiedAt = mutationTimestamp;
-      } else {
-        const newTopLevelPosition = editingParentFolderId ? 0 : firstEmptyTopLevelPosition(editingPreferredPosition);
-        if (!editingParentFolderId && newTopLevelPosition == null) throw new Error(t("operationFailed"));
-        const newShortcut = {
-          ...shortcutFields,
-          id: operationId,
-          imageAssetId: "",
-          position: newTopLevelPosition,
-          createdAt: now(),
-          modifiedAt: now(),
-          source: "manual"
-        };
-        savedShortcutId = newShortcut.id;
+        const beforeRename = record && !record.parentFolder && !movedAcrossSpaces && !switchedToPersistedSpace &&
+          !webAccessPermissionPromise && !shortcutArtworkEdited && record.item.title !== title
+          ? { generation: stateMutationGeneration, activeSpaceId: state.activeSpaceId,
+              settings: { ...state.settings }, shortcuts: state.shortcuts.slice() }
+          : null;
+        if (record) {
+          const mutationTimestamp = nextMutationTime(state.updatedAt, record.item.modifiedAt, record.parentFolder?.modifiedAt);
+          record.array[record.index] = {
+            ...record.item,
+            ...shortcutFields,
+            imageAssetId: imageSyncKind === "sync" && !shortcutArtworkEdited ? record.item.imageAssetId : "",
+            source: pendingShortcutImageSourceKind === "firefox" ? "firefox-import" : "manual",
+            modifiedAt: mutationTimestamp
+          };
+          // A peer may have replaced the image while this editor stayed open.
+          if (!shortcutArtworkEdited && record.item.url === url) {
+            const saved = record.array[record.index];
+            copyDeviceArtwork(saved, record.item);
+            saved.builtinIcon = record.item.builtinIcon;
+            saved.faviconPreference = record.item.faviconPreference;
+            saved.source = record.item.source;
+          }
+          if (record.parentFolder) record.parentFolder.modifiedAt = mutationTimestamp;
+        } else {
+          const newTopLevelPosition = editingParentFolderId ? 0 : firstEmptyTopLevelPosition(editingPreferredPosition);
+          if (!editingParentFolderId && newTopLevelPosition == null) throw new Error(t("operationFailed"));
+          const newShortcut = {
+            ...shortcutFields,
+            id: operationId,
+            imageAssetId: "",
+            position: newTopLevelPosition,
+            createdAt: now(),
+            modifiedAt: now(),
+            source: "manual"
+          };
+          savedShortcutId = newShortcut.id;
 
-        if (editingParentFolderId) {
-          const folder = getTopLevelItem(editingParentFolderId);
-          if (folder?.type === "folder") {
-            newShortcut.position = folder.items.length;
-            folder.items.push(newShortcut);
-            folder.modifiedAt = nextMutationTime(state.updatedAt, folder.modifiedAt, newShortcut.modifiedAt);
+          if (editingParentFolderId) {
+            const folder = getTopLevelItem(editingParentFolderId);
+            if (folder?.type === "folder") {
+              newShortcut.position = folder.items.length;
+              folder.items.push(newShortcut);
+              folder.modifiedAt = nextMutationTime(state.updatedAt, folder.modifiedAt, newShortcut.modifiedAt);
+            } else {
+              state.shortcuts.push(newShortcut);
+            }
           } else {
             state.shortcuts.push(newShortcut);
           }
-        } else {
-          state.shortcuts.push(newShortcut);
         }
-      }
 
-      let crossSpaceSyncIntent = null;
-      if (movedAcrossSpaces) {
-        const beforeMove = state;
-        const movedState = moveShortcutBetweenSpacesNormalized(beforeMove, {
-          shortcutId: savedShortcutId,
-          fromSpaceId: sourceSpaceId,
-          toSpaceId: destinationSpaceId
-        });
-        // Describe cross-Space intent from the user's action, not cached Sync
-        // authority. persistNormalizedState owns the fresh durable-meta decision.
-        crossSpaceSyncIntent = createCrossSpaceSyncIntentNormalized(beforeMove, movedState, {
-          fromSpaceId: sourceSpaceId,
-          toSpaceId: destinationSpaceId,
-          shortcutIds: [savedShortcutId],
-          deviceId: meta.deviceId
-        });
-        if (!(movedState.spaces?.[destinationSpaceId]?.shortcuts || []).some(item =>
-          item.id === savedShortcutId || (item.type === "folder" && item.items?.some(child => child.id === savedShortcutId))
-        )) throw new Error(t("moveSpaceFailed"));
-        state = movedState;
-      }
-
-      await saveState({ crossSpaceSyncIntent, recoverOnFailure: true });
-
-      if (webAccessPermissionPromise) {
-        webAccessGranted = (await webAccessPermissionPromise) === true;
-        state.settings.webAccessPrompted = true;
-        if (!webAccessGranted) {
-          // Automatic recovery cannot honestly remain enabled without the host
-          // capability it requires for a never-before-visited site. The shortcut
-          // is still saved; only automatic fetching is turned off after denial.
-          state.settings.autoSiteIcons = false;
-          if (settingsAutoSiteIcons) settingsAutoSiteIcons.checked = false;
+        let crossSpaceSyncIntent = null;
+        if (movedAcrossSpaces) {
+          const beforeMove = state;
+          const movedState = moveShortcutBetweenSpacesNormalized(beforeMove, {
+            shortcutId: savedShortcutId,
+            fromSpaceId: sourceSpaceId,
+            toSpaceId: destinationSpaceId
+          });
+          // Pass the user’s cross-Space intent. Storage verifies fresh Sync authority.
+          crossSpaceSyncIntent = createCrossSpaceSyncIntentNormalized(beforeMove, movedState, {
+            fromSpaceId: sourceSpaceId,
+            toSpaceId: destinationSpaceId,
+            shortcutIds: [savedShortcutId],
+            deviceId: meta.deviceId
+          });
+          if (!(movedState.spaces?.[destinationSpaceId]?.shortcuts || []).some(item =>
+            item.id === savedShortcutId || (item.type === "folder" && item.items?.some(child => child.id === savedShortcutId))
+          )) throw new Error(t("moveSpaceFailed"));
+          state = movedState;
         }
-        await saveState({ localCacheOnly: true, recoverOnFailure: true });
-      }
 
-      if (movedAcrossSpaces || switchedToPersistedSpace) {
-        applySettings();
-        updateSpaceSwitcher();
-        scheduleAppearanceHintRefresh(state.settings);
-      }
-      // Capture only the newly persisted identity, not a stale profile copy.
-      // Only this explicitly auto-named creation authorizes one lookup.
-      const persistedNewShortcut = mayEnrichAfterSave && !movedAcrossSpaces && savedShortcutId
-        ? findShortcutRecord(savedShortcutId)?.item
-        : null;
-      const postSaveName = persistedNewShortcut?.type === "shortcut" && persistedNewShortcut.url === url
-        ? {
-            id: persistedNewShortcut.id, url: persistedNewShortcut.url,
-            title: persistedNewShortcut.title, createdAt: persistedNewShortcut.createdAt,
-            modifiedAt: persistedNewShortcut.modifiedAt
+        await saveState({ crossSpaceSyncIntent, recoverOnFailure: true });
+
+        if (webAccessPermissionPromise) {
+          webAccessGranted = (await webAccessPermissionPromise) === true;
+          state.settings.webAccessPrompted = true;
+          if (!webAccessGranted) {
+            // Save the shortcut even if website access for automatic recovery was denied.
+            state.settings.autoSiteIcons = false;
+            if (settingsAutoSiteIcons) settingsAutoSiteIcons.checked = false;
           }
-        : null;
+          await saveState({ localCacheOnly: true, recoverOnFailure: true });
+        }
+
+        if (movedAcrossSpaces || switchedToPersistedSpace) {
+          applySettings();
+          updateSpaceSwitcher();
+          scheduleAppearanceHintRefresh(state.settings);
+        }
+        // Only the new, explicitly auto-named ID can authorize this lookup.
+        const persistedNewShortcut = mayEnrichAfterSave && !movedAcrossSpaces && savedShortcutId
+          ? findShortcutRecord(savedShortcutId)?.item
+          : null;
+        const postSaveName = persistedNewShortcut?.type === "shortcut" && persistedNewShortcut.url === url
+          ? {
+              id: persistedNewShortcut.id, url: persistedNewShortcut.url,
+              title: persistedNewShortcut.title, createdAt: persistedNewShortcut.createdAt,
+              modifiedAt: persistedNewShortcut.modifiedAt
+            }
+          : null;
+        if (!beforeRename || stateMutationGeneration !== beforeRename.generation + 1 || !patchSingleRename(beforeRename)) render();
+        shortcutSyncPrepareGeneration += 1;
+        closeDialog(shortcutDialog);
+        if (postSaveName) void runPostSaveShortcutNameEnrichment(postSaveName);
+        editingParentFolderId = null;
+        editingPreferredPosition = null;
+        showToast(movedAcrossSpaces
+          ? t("movedToSpace", { space: displaySpaceName(destinationSpaceId) })
+          : (record ? t("shortcutUpdated") : t("shortcutAdded")));
+        if (!record && !movedAcrossSpaces && typeof rearmFolderDiscoveryHintAfterAdd === "function") rearmFolderDiscoveryHintAfterAdd();
+
+        // Repair this shortcut now and leave the rest for idle maintenance.
+        if (!image && !pendingShortcutBuiltinIcon && savedShortcutId) requestMissingSiteIcons([savedShortcutId], { force: true });
+      } catch (error) {
+        showToast(error?.code === "SHORTCUT_URL_CREDENTIALS" ? t("shortcutUrlCredentialsNotAllowed") : localizePresentationError(error, "operationFailed"));
+      } finally {
+        shortcutSavePending = false;
+      }
+    });
+
+    deleteShortcutButton.addEventListener("click", async () => {
+      const id = shortcutId.value;
+      if (!id) return;
+      const beforeConfirmation = findShortcutRecord(id);
+      if (!beforeConfirmation) return;
+      const confirmedTitle = beforeConfirmation.item.title;
+      if (!await confirmMosaic(`${t("delete")} “${confirmedTitle}”?`, { danger: true })) return;
+      // Re-read after confirmation because a peer may have edited the shortcut.
+      const record = findShortcutRecord(id);
+      if (!record || record.item.title !== confirmedTitle || shortcutId.value !== id) return;
+
+      record.array.splice(record.index, 1);
+
+      if (record.parentFolder) {
+        const folderIndex = state.shortcuts.findIndex(item => item.id === record.parentFolder.id);
+        if (record.parentFolder.items.length === 1 && folderIndex >= 0) {
+          const [remaining] = record.parentFolder.items;
+          const folderPosition = record.parentFolder.position;
+          const timestamp = nextMutationTime(state.updatedAt, record.parentFolder.modifiedAt, remaining.modifiedAt);
+          state.shortcuts.splice(folderIndex, 1, { ...remaining, position: folderPosition, modifiedAt: timestamp });
+        } else if (record.parentFolder.items.length === 0 && folderIndex >= 0) {
+          state.shortcuts.splice(folderIndex, 1);
+        } else {
+          const timestamp = nextMutationTime(state.updatedAt, record.parentFolder.modifiedAt, record.parentFolder.items.map(child => child.modifiedAt));
+          record.parentFolder.items.forEach((child, index) => {
+            if (child.position !== index) child.modifiedAt = timestamp;
+            child.position = index;
+          });
+          record.parentFolder.modifiedAt = timestamp;
+        }
+      }
+
+      try {
+        await saveState({ recoverOnFailure: true });
+      } catch (error) {
+        // A retry requires a fresh confirmation against durable state.
+        showToast(localizePresentationError(error, "operationFailed"));
+        return;
+      }
       render();
-      shortcutSyncPrepareGeneration += 1;
       closeDialog(shortcutDialog);
-      if (postSaveName) void runPostSaveShortcutNameEnrichment(postSaveName);
       editingParentFolderId = null;
       editingPreferredPosition = null;
-      showToast(movedAcrossSpaces
-        ? t("movedToSpace", { space: displaySpaceName(destinationSpaceId) })
-        : (record ? t("shortcutUpdated") : t("shortcutAdded")));
-      if (!record && !movedAcrossSpaces && typeof rearmFolderDiscoveryHintAfterAdd === "function") rearmFolderDiscoveryHintAfterAdd();
-
-      // A newly saved iconless shortcut should fill itself without requiring a
-      // first visit. Target just this record for low latency; the normal idle
-      // maintenance pass continues to repair any other missing icons.
-      if (!image && !pendingShortcutBuiltinIcon && savedShortcutId) requestMissingSiteIcons([savedShortcutId], { force: true });
-    } catch (error) {
-      showToast(error?.code === "SHORTCUT_URL_CREDENTIALS" ? t("shortcutUrlCredentialsNotAllowed") : localizePresentationError(error, "operationFailed"));
-    } finally {
-      shortcutSavePending = false;
-    }
-  });
-
-  deleteShortcutButton.addEventListener("click", async () => {
-    const id = shortcutId.value;
-    if (!id) return;
-    const beforeConfirmation = findShortcutRecord(id);
-    if (!beforeConfirmation) return;
-    const confirmedTitle = beforeConfirmation.item.title;
-    if (!await confirmMosaic(`${t("delete")} “${confirmedTitle}”?`, { danger: true })) return;
-    // Unlike blocking browser-native prompts, an in-page dialog yields to other
-    // asynchronous Sync activity. Re-read the record before mutating it.
-    const record = findShortcutRecord(id);
-    if (!record || record.item.title !== confirmedTitle || shortcutId.value !== id) return;
-
-    record.array.splice(record.index, 1);
-
-    if (record.parentFolder) {
-      const folderIndex = state.shortcuts.findIndex(item => item.id === record.parentFolder.id);
-      if (record.parentFolder.items.length === 1 && folderIndex >= 0) {
-        const [remaining] = record.parentFolder.items;
-        const folderPosition = record.parentFolder.position;
-        const timestamp = nextMutationTime(state.updatedAt, record.parentFolder.modifiedAt, remaining.modifiedAt);
-        state.shortcuts.splice(folderIndex, 1, { ...remaining, position: folderPosition, modifiedAt: timestamp });
-      } else if (record.parentFolder.items.length === 0 && folderIndex >= 0) {
-        state.shortcuts.splice(folderIndex, 1);
-      } else {
-        const timestamp = nextMutationTime(state.updatedAt, record.parentFolder.modifiedAt, record.parentFolder.items.map(child => child.modifiedAt));
-        record.parentFolder.items.forEach((child, index) => {
-          if (child.position !== index) child.modifiedAt = timestamp;
-          child.position = index;
-        });
-        record.parentFolder.modifiedAt = timestamp;
-      }
-    }
-
-    try {
-      await saveState({ recoverOnFailure: true });
-    } catch (error) {
-      // Keep the editor open. A second Delete must ask for confirmation again;
-      // the durable record has been re-adopted (or future writes are blocked).
-      showToast(localizePresentationError(error, "operationFailed"));
-      return;
-    }
-    render();
-    closeDialog(shortcutDialog);
-    editingParentFolderId = null;
-    editingPreferredPosition = null;
-    showToast(t("shortcutDeleted"));
-  });
+      showToast(t("shortcutDeleted"));
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // Firefox-native import and favicon maintenance
@@ -6091,10 +6112,7 @@ ${site.url}`;
   }
 
   function reconcileLauncherAfterExternalState({ deferHeavyAssets = false, renderGrid = true } = {}) {
-    // Storage/Sync/background callbacks may adopt newer state while Settings is
-    // open. Keep the model current, but do not reconstruct the launcher or change
-    // its root paint/layout behind the open Settings surface. Direct Settings
-    // gestures still use the ordinary live applySettings()/render() paths.
+    // Adopt external data behind Settings, but defer launcher changes until the panel closes.
     if (isSettingsOpen()) {
       deferredLauncherSettings = true;
       if (renderGrid) deferredLauncherRender = true;
@@ -6227,6 +6245,7 @@ ${site.url}`;
     await Promise.all([ensureSecondaryStyles(), loadSettingsRefreshDomains()]);
     // The panel is revealed only after its synchronous external-state diff is ready.
     if (isSettingsOpen()) return;
+    bindSettingsControlsOnce();
     localizeDocument(settingsDialog);
     deferredSettingsControlRefresh = false;
     refreshGridSettingsControls();
@@ -6356,223 +6375,228 @@ ${site.url}`;
     scheduleBackgroundPersist(persistDelay);
   }
 
-  settingsForm.addEventListener("submit", event => {
-    // Settings save live. Prevent implicit form submission (for example when
-    // pressing Enter in a text field) without closing the panel.
-    event.preventDefault();
-  });
-
-  settingsForm.addEventListener("focusout", () => {
-    if (!deferredSettingsControlRefresh) return;
-    requestAnimationFrame(() => {
-      if (!isSettingsOpen() || !deferredSettingsControlRefresh) return;
-      deferredSettingsControlRefresh = false;
-      refreshSettingsControlsAfterExternalState();
+  let settingsEventsBound = false;
+  function bindSettingsControlsOnce() {
+    if (settingsEventsBound) return;
+    settingsEventsBound = true;
+    bindSettingsSyncControls();
+    settingsForm.addEventListener("submit", event => {
+      // Live settings must not submit or close when Enter is pressed.
+      event.preventDefault();
     });
-  });
 
-  async function applyGridLayoutControlLive(field) {
-    const isColumns = field === "columns";
-    const isRows = field === "rows";
-    if (!isColumns && !isRows) return;
-    const control = isColumns ? settingsColumns : settingsRows;
-    const next = isColumns
-      ? clampInt(control.value, 6, 12, state.settings.columns)
-      : clampInt(control.value, 2, 8, state.settings.rows);
-    if (next === state.settings[field]) return;
-
-    const nextSettings = { ...state.settings, [field]: next };
-    const nextCapacity = visibleTopLevelCapacity(nextSettings);
-    if (state.shortcuts.length > nextCapacity) {
-      control.value = String(state.settings[field]);
-      showToast(t("operationFailed"));
-      return;
-    }
-
-    state.settings[field] = next;
-    state.shortcuts = repairTopLevelPositionsWithinCapacity(state.shortcuts, nextCapacity);
-    markSettingsChanged();
-    rememberPendingSettings([field]);
-    applySettings();
-    render();
-    try {
-      await saveSettingsState();
-    } catch (error) {
-      showToast(localizePresentationError(error, "operationFailed"));
-    }
-  }
-
-  settingsColumns?.addEventListener("change", () => { void applyGridLayoutControlLive("columns"); });
-  settingsRows?.addEventListener("change", () => { void applyGridLayoutControlLive("rows"); });
-  settingsDefaultSpace?.addEventListener("change", () => {
-    writeDeviceDefaultSpacePreference(settingsDefaultSpace.value);
-    refreshDeviceSpaceSettings();
-  });
-  settingsFrequentlyVisitedCount?.addEventListener("change", () => {
-    const previous = frequentlyVisitedCount;
-    const requested = Number(settingsFrequentlyVisitedCount.value);
-    void persistFrequentlyVisitedPreference({ count: requested }).then(() => {
-      scheduleFrequentlyVisitedRefresh(0);
-    }).catch(error => {
-      frequentlyVisitedCount = previous;
-      settingsFrequentlyVisitedCount.value = String(previous);
-      showToast(presentLocalPersistenceError(error)?.message || t("operationFailed"));
+    settingsForm.addEventListener("focusout", () => {
+      if (!deferredSettingsControlRefresh) return;
+      requestAnimationFrame(() => {
+        if (!isSettingsOpen() || !deferredSettingsControlRefresh) return;
+        deferredSettingsControlRefresh = false;
+        refreshSettingsControlsAfterExternalState();
+      });
     });
-  });
-  settingsThemeWallpapers?.addEventListener("change", persistThemeWallpaperControls);
-  settingsLightWallpaper?.addEventListener("click", () => openThemeWallpaperGallery("light"));
-  settingsDarkWallpaper?.addEventListener("click", () => openThemeWallpaperGallery("dark"));
-  settingsLightWallpaperDim?.addEventListener("input", () => applyThemeWallpaperDimLive("light"));
-  settingsDarkWallpaperDim?.addEventListener("input", () => applyThemeWallpaperDimLive("dark"));
-  settingsLightWallpaperDim?.addEventListener("change", persistBackgroundSettingsImmediately);
-  settingsDarkWallpaperDim?.addEventListener("change", persistBackgroundSettingsImmediately);
 
-  customBrandingButton?.addEventListener("click", () => { void openCustomBrandingDialog().catch(error => showToast(localizePresentationError(error, "operationFailed"))); });
-  customBrandingDialog?.addEventListener("close", () => { customBrandingUploadGeneration += 1; customBrandingDraft = null; });
-  customBrandingLogoFile?.addEventListener("change", async () => {
-    const file = customBrandingLogoFile.files?.[0];
-    customBrandingLogoFile.value = "";
-    if (!file) return;
-    const generation = ++customBrandingUploadGeneration;
-    try {
-      const module = await loadCustomBrandingModule();
-      if (!module.CUSTOM_BRANDING_ALLOWED_MIME_TYPES.includes(String(file.type || "").toLowerCase())) {
-        throw new Error(t("brandingLogoInvalid"));
+    async function applyGridLayoutControlLive(field) {
+      const isColumns = field === "columns";
+      const isRows = field === "rows";
+      if (!isColumns && !isRows) return;
+      const control = isColumns ? settingsColumns : settingsRows;
+      const next = isColumns
+        ? clampInt(control.value, 6, 12, state.settings.columns)
+        : clampInt(control.value, 2, 8, state.settings.rows);
+      if (next === state.settings[field]) return;
+
+      const nextSettings = { ...state.settings, [field]: next };
+      const nextCapacity = visibleTopLevelCapacity(nextSettings);
+      if (state.shortcuts.length > nextCapacity) {
+        control.value = String(state.settings[field]);
+        showToast(t("operationFailed"));
+        return;
       }
-      const optimized = await optimizeImageFile(file, {
-        maxWidth: module.CUSTOM_BRANDING_LOGO_MAX_WIDTH,
-        maxHeight: module.CUSTOM_BRANDING_LOGO_MAX_HEIGHT,
-        minWidth: 120,
-        minHeight: 48,
-        targetBytes: module.CUSTOM_BRANDING_LOGO_TARGET_BYTES,
-        initialQuality: 0.94,
-        maxInputBytes: module.CUSTOM_BRANDING_LOGO_INPUT_MAX_BYTES
-      });
-      if (generation !== customBrandingUploadGeneration || !customBrandingDialog?.open) return;
-      customBrandingDraft = { ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING), logo: module.normalizeCustomBrandingLogo(optimized, { strict: true }) };
-      refreshCustomBrandingPreview();
-    } catch (error) {
-      console.warn(`${PRODUCT_NAME}: Custom Branding logo rejected`, error);
-      showToast(t("brandingLogoInvalid"));
-    }
-  });
-  customBrandingRemoveLogo?.addEventListener("click", async () => {
-    const module = await loadCustomBrandingModule();
-    customBrandingUploadGeneration += 1;
-    customBrandingDraft = { ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING), logo: "" };
-    refreshCustomBrandingPreview();
-  });
-  customBrandingReset?.addEventListener("click", async () => {
-    const module = await loadCustomBrandingModule();
-    customBrandingUploadGeneration += 1;
-    customBrandingDraft = { ...module.DEFAULT_CUSTOM_BRANDING };
-    refreshCustomBrandingPreview();
-  });
-  customBrandingSave?.addEventListener("click", async () => {
-    customBrandingSave.disabled = true;
-    try {
-      const module = await loadCustomBrandingModule();
-      const saved = await module.writeCustomBranding({
-        ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING),
-        enabled: customBrandingEnabled?.checked === true,
-        text: customBrandingTextInput?.value ?? ""
-      });
-      customBranding = saved;
-      paintBrandIdentity(saved);
-      closeDialog(customBrandingDialog);
-      showToast(t("brandingSaved"));
-    } catch (error) {
-      console.error(error);
-      showToast(t("brandingSaveFailed"));
-    } finally {
-      customBrandingSave.disabled = false;
-    }
-  });
 
-  settingsBackgroundFile.addEventListener("change", async () => {
-    const file = settingsBackgroundFile.files?.[0];
-    if (!file) return;
-    const generation = ++backgroundUploadGeneration;
-    const spaceId = state.activeSpaceId;
-    try {
-      const optimized = await optimizeImageFile(file, {
-        maxWidth: 3840,
-        maxHeight: 2160,
-        minWidth: 1280,
-        minHeight: 720,
-        targetBytes: WALLPAPER_LOCAL_IMAGE_TARGET_BYTES,
-        initialQuality: 0.95,
-        maxInputBytes: 30_000_000
-      });
-      if (generation !== backgroundUploadGeneration || state.activeSpaceId !== spaceId || !isSettingsOpen()) return;
-      pendingBackgroundImage = optimized;
-      pendingBackgroundSourceKind = "upload";
-      pendingBackgroundSourceUrl = "";
-      pendingBackgroundPreset = "";
-      renderBackgroundPresets();
-      applyBackgroundControlsLive({ persistDelay: 0 });
-      // Prepare the tiny next-tab preview immediately in the worker; this does
-      // not block the current Settings interaction or alter the real wallpaper.
-      void refreshAppearancePreview({ ...state.settings });
-      showToast(t("backgroundApplied"));
-    } catch (error) {
-      if (generation === backgroundUploadGeneration && state.activeSpaceId === spaceId && isSettingsOpen()) {
+      state.settings[field] = next;
+      state.shortcuts = repairTopLevelPositionsWithinCapacity(state.shortcuts, nextCapacity);
+      markSettingsChanged();
+      rememberPendingSettings([field]);
+      applySettings();
+      render();
+      try {
+        await saveSettingsState();
+      } catch (error) {
         showToast(localizePresentationError(error, "operationFailed"));
       }
-    } finally {
-      settingsBackgroundFile.value = "";
     }
-  });
 
-  settingsBackgroundColorButton?.addEventListener("click", toggleBackgroundColorPicker);
-  backgroundColorHue?.addEventListener("input", () => {
-    colorPickerHue = Number(backgroundColorHue.value) || 0;
-    applyColorPickerLive();
-  });
-  backgroundColorHue?.addEventListener("change", persistBackgroundSettingsImmediately);
-  backgroundColorPlane?.addEventListener("pointerdown", event => {
-    colorPlaneDragging = true;
-    colorPlaneRect = backgroundColorPlane.getBoundingClientRect();
-    backgroundColorPlane.setPointerCapture?.(event.pointerId);
-    updateColorPlaneFromPointer(event);
-  });
-  backgroundColorPlane?.addEventListener("pointermove", event => {
-    if (colorPlaneDragging) updateColorPlaneFromPointer(event);
-  });
-  backgroundColorPlane?.addEventListener("pointerup", event => {
-    colorPlaneDragging = false;
-    colorPlaneRect = null;
-    backgroundColorPlane.releasePointerCapture?.(event.pointerId);
-    persistBackgroundSettingsImmediately();
-  });
-  backgroundColorPlane?.addEventListener("pointercancel", () => { colorPlaneDragging = false; colorPlaneRect = null; });
-  backgroundColorPlane?.addEventListener("lostpointercapture", () => { colorPlaneDragging = false; colorPlaneRect = null; });
-  window.addEventListener("resize", () => { colorPlaneRect = null; });
-  backgroundColorPlane?.addEventListener("keydown", event => {
-    const step = event.shiftKey ? 0.05 : 0.01;
-    if (event.key === "ArrowLeft") colorPickerSaturation = clampUnit(colorPickerSaturation - step);
-    else if (event.key === "ArrowRight") colorPickerSaturation = clampUnit(colorPickerSaturation + step);
-    else if (event.key === "ArrowUp") colorPickerValue = clampUnit(colorPickerValue + step);
-    else if (event.key === "ArrowDown") colorPickerValue = clampUnit(colorPickerValue - step);
-    else return;
-    event.preventDefault();
-    applyColorPickerLive();
-  });
-  backgroundColorApply?.addEventListener("click", () => {
-    const normalized = normalizeHexColor(backgroundColorHex?.value);
-    if (!normalized) {
-      showToast(t("invalidHexColor"));
-      return;
-    }
-    setColorPickerFromHex(normalized);
-    pendingBackgroundColorCustomized = true;
-    applyBackgroundControlsLive({ persistDelay: 0 });
-  });
-  backgroundColorHex?.addEventListener("keydown", event => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    backgroundColorApply?.click();
-  });
+    settingsColumns?.addEventListener("change", () => { void applyGridLayoutControlLive("columns"); });
+    settingsRows?.addEventListener("change", () => { void applyGridLayoutControlLive("rows"); });
+    settingsDefaultSpace?.addEventListener("change", () => {
+      writeDeviceDefaultSpacePreference(settingsDefaultSpace.value);
+      refreshDeviceSpaceSettings();
+    });
+    settingsFrequentlyVisitedCount?.addEventListener("change", () => {
+      const previous = frequentlyVisitedCount;
+      const requested = Number(settingsFrequentlyVisitedCount.value);
+      void persistFrequentlyVisitedPreference({ count: requested }).then(() => {
+        scheduleFrequentlyVisitedRefresh(0);
+      }).catch(error => {
+        frequentlyVisitedCount = previous;
+        settingsFrequentlyVisitedCount.value = String(previous);
+        showToast(presentLocalPersistenceError(error)?.message || t("operationFailed"));
+      });
+    });
+    settingsThemeWallpapers?.addEventListener("change", persistThemeWallpaperControls);
+    settingsLightWallpaper?.addEventListener("click", () => openThemeWallpaperGallery("light"));
+    settingsDarkWallpaper?.addEventListener("click", () => openThemeWallpaperGallery("dark"));
+    settingsLightWallpaperDim?.addEventListener("input", () => applyThemeWallpaperDimLive("light"));
+    settingsDarkWallpaperDim?.addEventListener("input", () => applyThemeWallpaperDimLive("dark"));
+    settingsLightWallpaperDim?.addEventListener("change", persistBackgroundSettingsImmediately);
+    settingsDarkWallpaperDim?.addEventListener("change", persistBackgroundSettingsImmediately);
+
+    customBrandingButton?.addEventListener("click", () => { void openCustomBrandingDialog().catch(error => showToast(localizePresentationError(error, "operationFailed"))); });
+    customBrandingDialog?.addEventListener("close", () => { customBrandingUploadGeneration += 1; customBrandingDraft = null; });
+    customBrandingLogoFile?.addEventListener("change", async () => {
+      const file = customBrandingLogoFile.files?.[0];
+      customBrandingLogoFile.value = "";
+      if (!file) return;
+      const generation = ++customBrandingUploadGeneration;
+      try {
+        const module = await loadCustomBrandingModule();
+        if (!module.CUSTOM_BRANDING_ALLOWED_MIME_TYPES.includes(String(file.type || "").toLowerCase())) {
+          throw new Error(t("brandingLogoInvalid"));
+        }
+        const optimized = await optimizeImageFile(file, {
+          maxWidth: module.CUSTOM_BRANDING_LOGO_MAX_WIDTH,
+          maxHeight: module.CUSTOM_BRANDING_LOGO_MAX_HEIGHT,
+          minWidth: 120,
+          minHeight: 48,
+          targetBytes: module.CUSTOM_BRANDING_LOGO_TARGET_BYTES,
+          initialQuality: 0.94,
+          maxInputBytes: module.CUSTOM_BRANDING_LOGO_INPUT_MAX_BYTES
+        });
+        if (generation !== customBrandingUploadGeneration || !customBrandingDialog?.open) return;
+        customBrandingDraft = { ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING), logo: module.normalizeCustomBrandingLogo(optimized, { strict: true }) };
+        refreshCustomBrandingPreview();
+      } catch (error) {
+        console.warn(`${PRODUCT_NAME}: Custom Branding logo rejected`, error);
+        showToast(t("brandingLogoInvalid"));
+      }
+    });
+    customBrandingRemoveLogo?.addEventListener("click", async () => {
+      const module = await loadCustomBrandingModule();
+      customBrandingUploadGeneration += 1;
+      customBrandingDraft = { ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING), logo: "" };
+      refreshCustomBrandingPreview();
+    });
+    customBrandingReset?.addEventListener("click", async () => {
+      const module = await loadCustomBrandingModule();
+      customBrandingUploadGeneration += 1;
+      customBrandingDraft = { ...module.DEFAULT_CUSTOM_BRANDING };
+      refreshCustomBrandingPreview();
+    });
+    customBrandingSave?.addEventListener("click", async () => {
+      customBrandingSave.disabled = true;
+      try {
+        const module = await loadCustomBrandingModule();
+        const saved = await module.writeCustomBranding({
+          ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING),
+          enabled: customBrandingEnabled?.checked === true,
+          text: customBrandingTextInput?.value ?? ""
+        });
+        customBranding = saved;
+        paintBrandIdentity(saved);
+        closeDialog(customBrandingDialog);
+        showToast(t("brandingSaved"));
+      } catch (error) {
+        console.error(error);
+        showToast(t("brandingSaveFailed"));
+      } finally {
+        customBrandingSave.disabled = false;
+      }
+    });
+
+    settingsBackgroundFile.addEventListener("change", async () => {
+      const file = settingsBackgroundFile.files?.[0];
+      if (!file) return;
+      const generation = ++backgroundUploadGeneration;
+      const spaceId = state.activeSpaceId;
+      try {
+        const optimized = await optimizeImageFile(file, {
+          maxWidth: 3840,
+          maxHeight: 2160,
+          minWidth: 1280,
+          minHeight: 720,
+          targetBytes: WALLPAPER_LOCAL_IMAGE_TARGET_BYTES,
+          initialQuality: 0.95,
+          maxInputBytes: 30_000_000
+        });
+        if (generation !== backgroundUploadGeneration || state.activeSpaceId !== spaceId || !isSettingsOpen()) return;
+        pendingBackgroundImage = optimized;
+        pendingBackgroundSourceKind = "upload";
+        pendingBackgroundSourceUrl = "";
+        pendingBackgroundPreset = "";
+        renderBackgroundPresets();
+        applyBackgroundControlsLive({ persistDelay: 0 });
+        // Generate the next-tab preview off the main thread.
+        void refreshAppearancePreview({ ...state.settings });
+        showToast(t("backgroundApplied"));
+      } catch (error) {
+        if (generation === backgroundUploadGeneration && state.activeSpaceId === spaceId && isSettingsOpen()) {
+          showToast(localizePresentationError(error, "operationFailed"));
+        }
+      } finally {
+        settingsBackgroundFile.value = "";
+      }
+    });
+
+    settingsBackgroundColorButton?.addEventListener("click", toggleBackgroundColorPicker);
+    backgroundColorHue?.addEventListener("input", () => {
+      colorPickerHue = Number(backgroundColorHue.value) || 0;
+      applyColorPickerLive();
+    });
+    backgroundColorHue?.addEventListener("change", persistBackgroundSettingsImmediately);
+    backgroundColorPlane?.addEventListener("pointerdown", event => {
+      colorPlaneDragging = true;
+      colorPlaneRect = backgroundColorPlane.getBoundingClientRect();
+      backgroundColorPlane.setPointerCapture?.(event.pointerId);
+      updateColorPlaneFromPointer(event);
+    });
+    backgroundColorPlane?.addEventListener("pointermove", event => {
+      if (colorPlaneDragging) updateColorPlaneFromPointer(event);
+    });
+    backgroundColorPlane?.addEventListener("pointerup", event => {
+      colorPlaneDragging = false;
+      colorPlaneRect = null;
+      backgroundColorPlane.releasePointerCapture?.(event.pointerId);
+      persistBackgroundSettingsImmediately();
+    });
+    backgroundColorPlane?.addEventListener("pointercancel", () => { colorPlaneDragging = false; colorPlaneRect = null; });
+    backgroundColorPlane?.addEventListener("lostpointercapture", () => { colorPlaneDragging = false; colorPlaneRect = null; });
+    window.addEventListener("resize", () => { colorPlaneRect = null; });
+    backgroundColorPlane?.addEventListener("keydown", event => {
+      const step = event.shiftKey ? 0.05 : 0.01;
+      if (event.key === "ArrowLeft") colorPickerSaturation = clampUnit(colorPickerSaturation - step);
+      else if (event.key === "ArrowRight") colorPickerSaturation = clampUnit(colorPickerSaturation + step);
+      else if (event.key === "ArrowUp") colorPickerValue = clampUnit(colorPickerValue + step);
+      else if (event.key === "ArrowDown") colorPickerValue = clampUnit(colorPickerValue - step);
+      else return;
+      event.preventDefault();
+      applyColorPickerLive();
+    });
+    backgroundColorApply?.addEventListener("click", () => {
+      const normalized = normalizeHexColor(backgroundColorHex?.value);
+      if (!normalized) {
+        showToast(t("invalidHexColor"));
+        return;
+      }
+      setColorPickerFromHex(normalized);
+      pendingBackgroundColorCustomized = true;
+      applyBackgroundControlsLive({ persistDelay: 0 });
+    });
+    backgroundColorHex?.addEventListener("keydown", event => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      backgroundColorApply?.click();
+    });
+  }
+
   document.querySelectorAll("[data-color-swatch]").forEach(button => {
     const color = normalizeHexColor(button.dataset.colorSwatch);
     if (color) button.style.backgroundColor = color;
@@ -7324,234 +7348,235 @@ ${site.url}`;
     if (changed) await saveState({ localCacheOnly: !syncRelevantChanged });
   }
 
-  settingsMultipleSpaces?.addEventListener("change", () => {
-    const enabled = settingsMultipleSpaces.checked;
-    void setMultipleSpacesEnabled(enabled).catch(error => {
-      settingsMultipleSpaces.checked = !enabled;
-      showToast(localizePresentationError(error, "spacesUpdateFailed"));
+  function bindSettingsSyncControls() {
+    settingsMultipleSpaces?.addEventListener("change", () => {
+      const enabled = settingsMultipleSpaces.checked;
+      void setMultipleSpacesEnabled(enabled).catch(error => {
+        settingsMultipleSpaces.checked = !enabled;
+        showToast(localizePresentationError(error, "spacesUpdateFailed"));
+      });
     });
-  });
 
-  settingsPersonalSpaceName?.addEventListener("change", () => {
-    const fallback = t("personal");
-    const next = normalizedCustomSpaceName(settingsPersonalSpaceName.value);
-    const stored = next && next !== fallback ? next : "";
-    void persistWorkspaceSetting("personal", "spaceName", stored).catch(error => { refreshSpacesSettings(); showToast(localizePresentationError(error, "spacesUpdateFailed")); });
-  });
+    settingsPersonalSpaceName?.addEventListener("change", () => {
+      const fallback = t("personal");
+      const next = normalizedCustomSpaceName(settingsPersonalSpaceName.value);
+      const stored = next && next !== fallback ? next : "";
+      void persistWorkspaceSetting("personal", "spaceName", stored).catch(error => { refreshSpacesSettings(); showToast(localizePresentationError(error, "spacesUpdateFailed")); });
+    });
 
-  settingsWorkSpaceName?.addEventListener("change", () => {
-    const fallback = t("work");
-    const next = normalizedCustomSpaceName(settingsWorkSpaceName.value);
-    const stored = next && next !== fallback ? next : "";
-    void persistWorkspaceSetting("work", "spaceName", stored).catch(error => { refreshSpacesSettings(); showToast(localizePresentationError(error, "spacesUpdateFailed")); });
-  });
+    settingsWorkSpaceName?.addEventListener("change", () => {
+      const fallback = t("work");
+      const next = normalizedCustomSpaceName(settingsWorkSpaceName.value);
+      const stored = next && next !== fallback ? next : "";
+      void persistWorkspaceSetting("work", "spaceName", stored).catch(error => { refreshSpacesSettings(); showToast(localizePresentationError(error, "spacesUpdateFailed")); });
+    });
 
-  function closeDeviceNameEditor() {
-    if (deviceNameEditor) deviceNameEditor.hidden = true;
-  }
-
-  editDeviceNameButton?.addEventListener("click", () => {
-    if (!deviceNameEditor || !settingsDeviceNameInput) return;
-    deviceNameEditor.hidden = false;
-    settingsDeviceNameInput.value = normalizeDeviceName(meta?.deviceName) || "";
-    void (async () => {
-      if (!settingsDeviceNameInput.value) settingsDeviceNameInput.value = await suggestedDeviceName();
-      settingsDeviceNameInput.focus();
-      settingsDeviceNameInput.select();
-    })();
-  });
-
-  cancelDeviceNameButton?.addEventListener("click", closeDeviceNameEditor);
-
-  async function saveCurrentDeviceName() {
-    const deviceName = normalizeDeviceName(settingsDeviceNameInput?.value);
-    if (!deviceName) { showSyncFeedback(t("enterDeviceName")); return; }
-    if (saveDeviceNameButton) saveDeviceNameButton.disabled = true;
-    try {
-      const response = await sendSyncMessage("mosaicsync:set-device-name", { deviceName });
-      meta = normalizeMeta(response.meta || { ...meta, deviceName });
-      closeDeviceNameEditor();
-      updateSyncUi(meta);
-      showSyncFeedback(t("deviceNameSaved"));
-      void refreshSyncStatus().catch(() => {});
-    } catch (error) {
-      showSyncFeedback(localizePresentationError(error, "operationFailed"));
-    } finally {
-      if (saveDeviceNameButton) saveDeviceNameButton.disabled = false;
+    function closeDeviceNameEditor() {
+      if (deviceNameEditor) deviceNameEditor.hidden = true;
     }
-  }
 
-  saveDeviceNameButton?.addEventListener("click", () => { void saveCurrentDeviceName(); });
-  settingsDeviceNameInput?.addEventListener("keydown", event => {
-    if (event.key === "Enter") { event.preventDefault(); void saveCurrentDeviceName(); }
-    else if (event.key === "Escape") { event.preventDefault(); closeDeviceNameEditor(); }
-  });
+    editDeviceNameButton?.addEventListener("click", () => {
+      if (!deviceNameEditor || !settingsDeviceNameInput) return;
+      deviceNameEditor.hidden = false;
+      settingsDeviceNameInput.value = normalizeDeviceName(meta?.deviceName) || "";
+      void (async () => {
+        if (!settingsDeviceNameInput.value) settingsDeviceNameInput.value = await suggestedDeviceName();
+        settingsDeviceNameInput.focus();
+        settingsDeviceNameInput.select();
+      })();
+    });
 
-  recoveryCopiesDialog?.addEventListener("close", () => {
-    recoveryCopiesSessionGeneration += 1;
-    clearRecoveryCopiesView();
-  });
+    cancelDeviceNameButton?.addEventListener("click", closeDeviceNameEditor);
 
-  recoveryCopiesManageButton?.addEventListener("click", () => {
-    if (!recoveryCopiesDialog) return;
-    // The dialog is initially hidden in the HTML. Localize before opening it
-    // so non-English users never briefly see the source-language title.
-    const title = recoveryCopiesDialog.querySelector("#recoveryCopiesTitle");
-    const intro = recoveryCopiesDialog.querySelector("#recoveryCopiesIntro");
-    const eyebrow = recoveryCopiesDialog.querySelector(".dialog-heading .eyebrow");
-    const close = recoveryCopiesDialog.querySelector(".dialog-close-button");
-    if (title) title.textContent = t("recoverySafetyCopies");
-    if (intro) intro.textContent = t("recoveryCopiesIntro");
-    if (eyebrow) eyebrow.textContent = t("syncStorage");
-    if (close) close.setAttribute("aria-label", t("close"));
-    if (!recoveryCopiesDialog.open) {
-      recoveryCopiesSessionGeneration += 1;
-      recoveryCopiesDialog.showModal();
-    }
-    void loadRecoveryCopies(recoveryCopiesSessionGeneration);
-  });
-
-  recoverySafeCleanupButton?.addEventListener("click", async () => {
-    const count = Number(recoverySafeCleanupButton.dataset.recoveryCount) || 0;
-    const bytes = Number(recoverySafeCleanupButton.dataset.recoveryBytes) || 0;
-    if (!count || !bytes) return;
-    const confirmed = await confirmMosaic(t("recoveryConfirmSafeCleanup", {
-      count,
-      size: formatLocalizedBytes(bytes)
-    }), { danger: true });
-    if (confirmed) void performRecoveryCleanup({ mode: "superseded" });
-  });
-
-  settingsSyncEnabled?.addEventListener("click", event => {
-    const wantsSync = event.currentTarget.checked;
-    const permissionPromise = wantsSync
-      ? requestSyncDataPermissionsFromGesture()
-      : Promise.resolve(true);
-
-    void (async () => {
-      settingsSyncEnabled.disabled = true;
+    async function saveCurrentDeviceName() {
+      const deviceName = normalizeDeviceName(settingsDeviceNameInput?.value);
+      if (!deviceName) { showSyncFeedback(t("enterDeviceName")); return; }
+      if (saveDeviceNameButton) saveDeviceNameButton.disabled = true;
       try {
-        const granted = await permissionPromise;
-        if (wantsSync && !granted) {
-          settingsSyncEnabled.checked = false;
-          showSyncFeedback(t("syncPermissionNotGranted"));
+        const response = await sendSyncMessage("mosaicsync:set-device-name", { deviceName });
+        meta = normalizeMeta(response.meta || { ...meta, deviceName });
+        closeDeviceNameEditor();
+        updateSyncUi(meta);
+        showSyncFeedback(t("deviceNameSaved"));
+        void refreshSyncStatus().catch(() => {});
+      } catch (error) {
+        showSyncFeedback(localizePresentationError(error, "operationFailed"));
+      } finally {
+        if (saveDeviceNameButton) saveDeviceNameButton.disabled = false;
+      }
+    }
+
+    saveDeviceNameButton?.addEventListener("click", () => { void saveCurrentDeviceName(); });
+    settingsDeviceNameInput?.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); void saveCurrentDeviceName(); }
+      else if (event.key === "Escape") { event.preventDefault(); closeDeviceNameEditor(); }
+    });
+
+    recoveryCopiesDialog?.addEventListener("close", () => {
+      recoveryCopiesSessionGeneration += 1;
+      clearRecoveryCopiesView();
+    });
+
+    recoveryCopiesManageButton?.addEventListener("click", () => {
+      if (!recoveryCopiesDialog) return;
+      // Localize the dialog before display.
+      const title = recoveryCopiesDialog.querySelector("#recoveryCopiesTitle");
+      const intro = recoveryCopiesDialog.querySelector("#recoveryCopiesIntro");
+      const eyebrow = recoveryCopiesDialog.querySelector(".dialog-heading .eyebrow");
+      const close = recoveryCopiesDialog.querySelector(".dialog-close-button");
+      if (title) title.textContent = t("recoverySafetyCopies");
+      if (intro) intro.textContent = t("recoveryCopiesIntro");
+      if (eyebrow) eyebrow.textContent = t("syncStorage");
+      if (close) close.setAttribute("aria-label", t("close"));
+      if (!recoveryCopiesDialog.open) {
+        recoveryCopiesSessionGeneration += 1;
+        recoveryCopiesDialog.showModal();
+      }
+      void loadRecoveryCopies(recoveryCopiesSessionGeneration);
+    });
+
+    recoverySafeCleanupButton?.addEventListener("click", async () => {
+      const count = Number(recoverySafeCleanupButton.dataset.recoveryCount) || 0;
+      const bytes = Number(recoverySafeCleanupButton.dataset.recoveryBytes) || 0;
+      if (!count || !bytes) return;
+      const confirmed = await confirmMosaic(t("recoveryConfirmSafeCleanup", {
+        count,
+        size: formatLocalizedBytes(bytes)
+      }), { danger: true });
+      if (confirmed) void performRecoveryCleanup({ mode: "superseded" });
+    });
+
+    settingsSyncEnabled?.addEventListener("click", event => {
+      const wantsSync = event.currentTarget.checked;
+      const permissionPromise = wantsSync
+        ? requestSyncDataPermissionsFromGesture()
+        : Promise.resolve(true);
+
+      void (async () => {
+        settingsSyncEnabled.disabled = true;
+        try {
+          const granted = await permissionPromise;
+          if (wantsSync && !granted) {
+            settingsSyncEnabled.checked = false;
+            showSyncFeedback(t("syncPermissionNotGranted"));
+            return;
+          }
+
+          const response = await sendSyncMessage("mosaicsync:set-sync-enabled", { enabled: wantsSync });
+          if (!wantsSync) await removeSyncConsent();
+          const status = await sendSyncMessage("mosaicsync:get-sync-status");
+          updateSyncUi(response.meta, status);
+
+          if (!wantsSync) {
+            showSyncFeedback(t("syncTurnedOffDevice"));
+          } else if (response.meta?.syncInitialized) {
+            showSyncFeedback(t("syncRemainsEnabled"));
+          } else {
+            showSyncFeedback(t("syncPermissionChooseLayout"));
+          }
+        } catch (error) {
+          settingsSyncEnabled.checked = Boolean(meta?.syncEnabled);
+          showSyncFeedback(localizePresentationError(error, "firefoxSyncError"));
+          await refreshSyncStatus().catch(() => {});
+        } finally {
+          settingsSyncEnabled.disabled = false;
+        }
+      })();
+    });
+
+    useThisDeviceButton?.addEventListener("click", async () => {
+      try {
+        const { confirmed, status } = await confirmAuthoritativeLocalPublish();
+        if (!confirmed) return;
+        updateSyncUi({ ...meta, syncStatus: "syncing" }, status);
+        await optimizeExistingLocalAssetsForSync();
+        const response = await sendSyncMessage("mosaicsync:bootstrap-local");
+        updateSyncUi(response.meta, await sendSyncMessage("mosaicsync:get-sync-status"));
+        showSyncFeedback(syncWarningDescription(response.meta) || t("computerSource"));
+      } catch (error) {
+        showSyncFeedback(localizePresentationError(error, "couldNotPublish"));
+        await refreshSyncStatus().catch(() => {});
+      }
+    });
+
+    useSyncedCopyButton?.addEventListener("click", async () => {
+      try {
+        updateSyncUi({ ...meta, syncStatus: "syncing" });
+        const response = await sendSyncMessage("mosaicsync:wait-for-remote");
+        const status = await sendSyncMessage("mosaicsync:get-sync-status");
+        updateSyncUi(response.meta, status);
+        if (response.pending) {
+          showSyncFeedback(t("waitingFirefoxSyncClose"));
+        } else {
+          showSyncFeedback(t("syncRestored"));
+        }
+      } catch (error) {
+        showSyncFeedback(localizePresentationError(error, "couldNotRestore"));
+        await refreshSyncStatus().catch(() => {});
+      }
+    });
+
+    sendToSyncButton?.addEventListener("click", async () => {
+      sendToSyncButton.disabled = true;
+      try {
+        const { confirmed, status: statusBefore } = await confirmAuthoritativeLocalPublish();
+        if (!confirmed) return;
+        showSyncFeedback(t("sendingLayoutToSync"));
+        await optimizeExistingLocalAssetsForSync();
+        updateSyncUi({ ...meta, syncStatus: "syncing" }, statusBefore);
+        const response = await sendSyncMessage("mosaicsync:bootstrap-local");
+        const status = await sendSyncMessage("mosaicsync:get-sync-status");
+        updateSyncUi(response.meta, status);
+        showSyncFeedback(syncWarningDescription(response.meta) || t("changesPublishAuto"));
+      } catch (error) {
+        showSyncFeedback(localizePresentationError(error, "couldNotPublish"));
+        await refreshSyncStatus().catch(() => {});
+      } finally {
+        sendToSyncButton.disabled = false;
+      }
+    });
+
+    restoreSyncButton?.addEventListener("click", async () => {
+      try {
+        const statusBefore = await refreshSyncStatus();
+        if (!statusBefore.hasRemoteData) {
+          showSyncFeedback(t("noCompleteSyncCopyArrived"));
           return;
         }
 
-        const response = await sendSyncMessage("mosaicsync:set-sync-enabled", { enabled: wantsSync });
-        if (!wantsSync) await removeSyncConsent();
+        const seenAt = statusBefore.remoteUpdatedAt ? formatSyncTime(statusBefore.remoteUpdatedAt) : t("unknownTime");
+        const confirmed = await confirmMosaic(`${t("restoreSyncTitle")}\n\n${t("latestSyncTitle")}: ${seenAt}`);
+        if (!confirmed) return;
+
+        updateSyncUi({ ...meta, syncStatus: "syncing" }, statusBefore);
+        const response = await sendSyncMessage("mosaicsync:restore-from-sync");
         const status = await sendSyncMessage("mosaicsync:get-sync-status");
         updateSyncUi(response.meta, status);
-
-        if (!wantsSync) {
-          showSyncFeedback(t("syncTurnedOffDevice"));
-        } else if (response.meta?.syncInitialized) {
-          showSyncFeedback(t("syncRemainsEnabled"));
-        } else {
-          showSyncFeedback(t("syncPermissionChooseLayout"));
-        }
+        showSyncFeedback(status.remoteUpdatedAt ? t("syncedLayoutFromRestored", { time: formatSyncTime(status.remoteUpdatedAt) }) : t("syncRestored"));
       } catch (error) {
-        settingsSyncEnabled.checked = Boolean(meta?.syncEnabled);
+        showSyncFeedback(localizePresentationError(error, "couldNotRestore"));
+        await refreshSyncStatus().catch(() => {});
+      }
+    });
+
+    clearSyncButton?.addEventListener("click", async () => {
+      const confirmed = await confirmMosaic(`${t("deleteSyncTitle")}
+
+  ${t("clearSyncPeerWarning")}
+
+  ${t("clearSyncWarning")}`, { danger: true });
+      if (!confirmed) return;
+
+      try {
+        const response = await sendSyncMessage("mosaicsync:clear-sync-data");
+        updateSyncUi(response.meta, { hasRemoteData: false, remoteUpdatedAt: 0 });
+        showSyncFeedback(t("syncDataCleared"));
+      } catch (error) {
         showSyncFeedback(localizePresentationError(error, "firefoxSyncError"));
         await refreshSyncStatus().catch(() => {});
-      } finally {
-        settingsSyncEnabled.disabled = false;
       }
-    })();
-  });
-
-  useThisDeviceButton?.addEventListener("click", async () => {
-    try {
-      const { confirmed, status } = await confirmAuthoritativeLocalPublish();
-      if (!confirmed) return;
-      updateSyncUi({ ...meta, syncStatus: "syncing" }, status);
-      await optimizeExistingLocalAssetsForSync();
-      const response = await sendSyncMessage("mosaicsync:bootstrap-local");
-      updateSyncUi(response.meta, await sendSyncMessage("mosaicsync:get-sync-status"));
-      showSyncFeedback(syncWarningDescription(response.meta) || t("computerSource"));
-    } catch (error) {
-      showSyncFeedback(localizePresentationError(error, "couldNotPublish"));
-      await refreshSyncStatus().catch(() => {});
-    }
-  });
-
-  useSyncedCopyButton?.addEventListener("click", async () => {
-    try {
-      updateSyncUi({ ...meta, syncStatus: "syncing" });
-      const response = await sendSyncMessage("mosaicsync:wait-for-remote");
-      const status = await sendSyncMessage("mosaicsync:get-sync-status");
-      updateSyncUi(response.meta, status);
-      if (response.pending) {
-        showSyncFeedback(t("waitingFirefoxSyncClose"));
-      } else {
-        showSyncFeedback(t("syncRestored"));
-      }
-    } catch (error) {
-      showSyncFeedback(localizePresentationError(error, "couldNotRestore"));
-      await refreshSyncStatus().catch(() => {});
-    }
-  });
-
-  sendToSyncButton?.addEventListener("click", async () => {
-    sendToSyncButton.disabled = true;
-    try {
-      const { confirmed, status: statusBefore } = await confirmAuthoritativeLocalPublish();
-      if (!confirmed) return;
-      showSyncFeedback(t("sendingLayoutToSync"));
-      await optimizeExistingLocalAssetsForSync();
-      updateSyncUi({ ...meta, syncStatus: "syncing" }, statusBefore);
-      const response = await sendSyncMessage("mosaicsync:bootstrap-local");
-      const status = await sendSyncMessage("mosaicsync:get-sync-status");
-      updateSyncUi(response.meta, status);
-      showSyncFeedback(syncWarningDescription(response.meta) || t("changesPublishAuto"));
-    } catch (error) {
-      showSyncFeedback(localizePresentationError(error, "couldNotPublish"));
-      await refreshSyncStatus().catch(() => {});
-    } finally {
-      sendToSyncButton.disabled = false;
-    }
-  });
-
-  restoreSyncButton?.addEventListener("click", async () => {
-    try {
-      const statusBefore = await refreshSyncStatus();
-      if (!statusBefore.hasRemoteData) {
-        showSyncFeedback(t("noCompleteSyncCopyArrived"));
-        return;
-      }
-
-      const seenAt = statusBefore.remoteUpdatedAt ? formatSyncTime(statusBefore.remoteUpdatedAt) : t("unknownTime");
-      const confirmed = await confirmMosaic(`${t("restoreSyncTitle")}\n\n${t("latestSyncTitle")}: ${seenAt}`);
-      if (!confirmed) return;
-
-      updateSyncUi({ ...meta, syncStatus: "syncing" }, statusBefore);
-      const response = await sendSyncMessage("mosaicsync:restore-from-sync");
-      const status = await sendSyncMessage("mosaicsync:get-sync-status");
-      updateSyncUi(response.meta, status);
-      showSyncFeedback(status.remoteUpdatedAt ? t("syncedLayoutFromRestored", { time: formatSyncTime(status.remoteUpdatedAt) }) : t("syncRestored"));
-    } catch (error) {
-      showSyncFeedback(localizePresentationError(error, "couldNotRestore"));
-      await refreshSyncStatus().catch(() => {});
-    }
-  });
-
-  clearSyncButton?.addEventListener("click", async () => {
-    const confirmed = await confirmMosaic(`${t("deleteSyncTitle")}
-
-${t("clearSyncPeerWarning")}
-
-${t("clearSyncWarning")}`, { danger: true });
-    if (!confirmed) return;
-
-    try {
-      const response = await sendSyncMessage("mosaicsync:clear-sync-data");
-      updateSyncUi(response.meta, { hasRemoteData: false, remoteUpdatedAt: 0 });
-      showSyncFeedback(t("syncDataCleared"));
-    } catch (error) {
-      showSyncFeedback(localizePresentationError(error, "firefoxSyncError"));
-      await refreshSyncStatus().catch(() => {});
-    }
-  });
+    });
+  }
 
   // ---------------------------------------------------------------------------
   // Page-level event wiring and lightweight feedback
@@ -7668,6 +7693,9 @@ ${t("clearSyncWarning")}`, { danger: true });
   });
   window.addEventListener("storage", event => {
     if (event.storageArea !== localStorage) return;
+    if (event.key === null || (event.key === RENDER_MANIFEST_KEY && event.newValue === null)) {
+      invalidateManifestPublication();
+    }
     if (event.key === FOLDER_DISCOVERY_HINT_KEY && event.newValue === "1") {
       folderDiscoveryHint?.suppress();
       return;
@@ -8218,7 +8246,8 @@ ${t("clearSyncWarning")}`, { danger: true });
               folderPopover.hidden &&
               shortcutOrderMode !== "recent" &&
               !isAwaitingRemote(meta) &&
-              manualGridRenderEquivalent(previousStateForSettingsRefresh, state);
+              manualGridRenderEquivalent(previousStateForSettingsRefresh, state) ||
+              patchSingleRename(previousStateForSettingsRefresh);
             reconcileLauncherAfterExternalState({ renderGrid: !canSkipExternalGridRender });
             updateSpaceSwitcher();
             scheduleAppearanceHintRefresh(state.settings);
@@ -8241,11 +8270,16 @@ ${t("clearSyncWarning")}`, { danger: true });
     const metaChange = changes[LOCAL_META_KEY];
     if (metaChange?.newValue) {
       const wasAwaitingRemote = isAwaitingRemote(meta);
+      const wasReady = meta?.onboardingCompleted;
       metaMutationGeneration += 1;
       meta = normalizeMeta(metaChange.newValue);
       updateSyncUi(meta);
-      if (meta.onboardingCompleted) scheduleRenderManifestRefresh(state, meta);
-      else { try { localStorage.removeItem(RENDER_MANIFEST_KEY); } catch {} }
+      // Onboarding is the manifest's only metadata input. Retry a failed
+      // publication, but leave a current grid alone on status or quota changes.
+      if (!meta.onboardingCompleted) {
+        invalidateManifestPublication();
+        try { localStorage.removeItem(RENDER_MANIFEST_KEY); } catch {}
+      } else if (!wasReady || !manifestPublished) scheduleRenderManifestRefresh(state, meta);
       // Sync status/quota updates are frequent and do not normally affect the
       // shortcut grid. Re-render only when entering/leaving the remote-wait UI.
       if (wasAwaitingRemote !== isAwaitingRemote(meta)) requestLauncherRenderAfterExternalState();

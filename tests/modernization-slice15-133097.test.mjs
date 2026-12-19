@@ -41,6 +41,7 @@ function makeHarness({deferredModule = null, deferredStyles = null} = {}) {
     deferredImport() {imports++; return deferredModule ? deferredModule.promise : Promise.resolve({settingsRefreshDomains});},
     ensureSecondaryStyles() {calls.push('styles'); return deferredStyles ? deferredStyles.promise : Promise.resolve();},
     isSettingsOpen() {return settingsDialog.hidden === false;},
+    bindSettingsControlsOnce() {},
     closeDropChoice:mark('closeDrop'),closeFolder:mark('closeFolder'),
     closeDialog(dialog) {dialog.hidden = true;calls.push('closeDialog');},
     localizeDocument:mark('localize'),refreshGridSettingsControls:mark('grid'),

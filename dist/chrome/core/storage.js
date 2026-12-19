@@ -37,6 +37,7 @@ import {
   SHORTCUT_COLOR_TAG_KEYS
 } from "./constants.js";
 import {
+  assetIdForDataUrl,
   createCrossSpaceSyncIntent,
   ensureDeviceId,
   normalizeState,
@@ -92,11 +93,7 @@ export function createWriteBaseline(state, assetIdMemo = null) {
   return cloneCompactJson(projectStateToLocalAssets(normalized, memo).state);
 }
 
-// Fast path for bytes that just came from the authoritative storage.local state
-// key. They are already the exact compact payload that a later optimistic write
-// must compare against, so normalizing and projecting them again would both waste
-// work and subtly stop the baseline from representing the exact persisted snapshot.
-// Clone only: callers must use this exclusively for trusted persisted compact state.
+// Clone the exact persisted compact state for optimistic comparison. Only for trusted storage.local reads.
 export function createPersistedWriteBaseline(compactState) {
   return cloneCompactJson(compactState);
 }
@@ -205,11 +202,7 @@ async function readAssetMapForState(rawState, { spaceIds = SPACE_IDS, includeSho
     : [...collectStateLocalAssetIds(rawState, { spaceIds, includeShortcuts, includeBackground, folderChildLimit })];
   if (!ids.length) return { assets: new Map(), storageMs: 0, assetIdMemo };
 
-  // Content-addressed asset keys are immutable within MosaicSync's storage
-  // boundary. Once this JS context has read and fully validated an exact
-  // ID/value pair, later state events may hydrate that same ID directly from the
-  // verified bytes instead of copying, decoding and hashing it again. First
-  // encounters still cross the full storage + validation boundary below.
+  // Reuse fully verified, immutable ID/value pairs within this context. Validate every cache miss below.
   const assets = new Map();
   const idsToRead = [];
   for (const id of ids) {
@@ -289,17 +282,27 @@ export async function hydrateDeferredFolderLocalAssetsNormalized(
   normalizedState,
   spaceId,
   visibleChildren = 4,
-  { batchSize = Number.POSITIVE_INFINITY, yieldBetween = null, onBatch = null } = {}
+  { batchSize = Number.POSITIVE_INFINITY, yieldBetween = null, onBatch = null, isCurrent = null } = {}
 ) {
   const id = SPACE_IDS.includes(spaceId) ? spaceId : "personal";
-  const explicitIds = [...collectDeferredFolderLocalAssetIds(normalizedState, { spaceId: id, visibleChildren })];
+  if (isCurrent && !isCurrent()) return normalizedState;
+  const foldersByAsset = new Map();
+  const explicitIds = [...collectDeferredFolderLocalAssetIds(normalizedState, {
+    spaceId: id, visibleChildren, verifiedAssets: verifiedLocalAssetValues, foldersByAsset
+  })];
   if (!explicitIds.length) return normalizedState;
   const size = Number.isFinite(batchSize) ? Math.max(1, Math.trunc(batchSize)) : explicitIds.length;
   let working = normalizedState;
   for (let offset = 0; offset < explicitIds.length; offset += size) {
+    if (isCurrent && !isCurrent()) return working;
     const chunk = new Set(explicitIds.slice(offset, offset + size));
-    const { assets } = await readAssetMapForState(working, { explicitIds: chunk });
-    const hydrated = hydrateStateLocalAssets(working, assets, { spaceIds: [id] });
+    const read = await readAssetMapForState(working, { explicitIds: chunk, isCurrent });
+    if (!read || (isCurrent && !isCurrent())) return working;
+    const folderIndexes = new Set();
+    for (const key of read.assets.keys()) {
+      for (const index of foldersByAsset.get(key)) folderIndexes.add(index);
+    }
+    const hydrated = hydrateStateLocalAssets(working, read.assets, { spaceIds: [id], folderIndexes });
     working = selectActiveSpaceNormalized(hydrated, hydrated?.activeSpaceId || working?.activeSpaceId);
     if (typeof onBatch === "function") await onBatch(working, { loaded: Math.min(offset + size, explicitIds.length), total: explicitIds.length });
     if (offset + size < explicitIds.length && typeof yieldBetween === "function") await yieldBetween();
@@ -874,10 +877,7 @@ async function persistNormalizedState(normalized, {
       const storedAssets = await browser.storage.local.get(existingAssetsToVerify.map(([, , key]) => key));
       for (const [assetId, dataUrl, key] of existingAssetsToVerify) {
         const storedValue = storedAssets[key];
-        if (storedValue === dataUrl) {
-          verifiedLocalAssetValues.set(assetId, dataUrl);
-          continue;
-        }
+        if (storedValue === dataUrl) continue;
         if (!validateLocalAsset(assetId, storedValue)) {
           writes[key] = dataUrl;
           continue;
@@ -913,7 +913,13 @@ async function persistNormalizedState(normalized, {
     // pointing at an asset that was deleted first.
     try {
       await browser.storage.local.set(writes);
-      for (const [assetId, dataUrl] of projection.assets) verifiedLocalAssetValues.set(assetId, dataUrl);
+      for (const [assetId, dataUrl] of projection.assets) {
+        if (verifiedLocalAssetValues.get(assetId) === dataUrl) continue;
+        // A legacy wallpaper can supply an ID alongside its bytes. Only
+        // content-derived pairs may seed future transactions in either direction.
+        if (assetIdForDataUrl(dataUrl, assetIdMemo) === assetId) verifiedLocalAssetValues.set(assetId, dataUrl);
+        else verifiedLocalAssetValues.delete(assetId);
+      }
       for (const assetId of [...verifiedLocalAssetValues.keys()]) {
         if (!currentIds.has(assetId)) verifiedLocalAssetValues.delete(assetId);
       }
@@ -924,10 +930,7 @@ async function persistNormalizedState(normalized, {
       throw localStorageWriteError(error);
     }
 
-    // Structural session publication is part of the same cross-context write
-    // transaction as storage.local. Active-Space ownership stays with the
-    // dedicated pointer: a stale structural writer may update workspace data,
-    // but it cannot make first paint advertise a different Space.
+    // Publish under the same lock. Only the durable active-Space pointer controls first paint.
     const persistedActiveSpaceId = rawStateMultipleSpacesEnabled(projection.state) &&
       SPACE_IDS.includes(transactionRead[LOCAL_ACTIVE_SPACE_KEY])
       ? transactionRead[LOCAL_ACTIVE_SPACE_KEY]
@@ -968,6 +971,9 @@ async function writeLocalStateResult(state, {
   // transaction only. It never survives the write or weakens content identity:
   // identical bytes still resolve through assetIdForDataUrl's exact pure result.
   const assetIdMemo = new Map();
+  // Reuse only identities proven for the full input string in this context.
+  // Changed bytes still run the parser and hash, even for same-length edits.
+  for (const [id, value] of verifiedLocalAssetValues) assetIdMemo.set(value, id);
   const normalized = normalizeState(state || DEFAULT_STATE, assetIdMemo);
   // Import-only dynamic validation keeps the New Tab's first-paint static module
   // graph unchanged; normal saves never load Custom Branding through storage.

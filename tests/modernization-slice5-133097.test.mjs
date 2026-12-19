@@ -76,7 +76,7 @@ test("Slice 5: immediate background persistence clears timer and preserves trans
     'settingsDarkWallpaperDim?.addEventListener("change", persistBackgroundSettingsImmediately)',
     'backgroundColorHue?.addEventListener("change", persistBackgroundSettingsImmediately)',
     'settingsBackgroundDim.addEventListener("change", persistBackgroundSettingsImmediately)',
-    'backgroundColorPlane.releasePointerCapture?.(event.pointerId);\n    persistBackgroundSettingsImmediately();'
+    'backgroundColorPlane.releasePointerCapture?.(event.pointerId);\n      persistBackgroundSettingsImmediately();'
   ];
   for (const call of sourceCalls) assert.ok(source.includes(call), `${call} still shares the immediate owner`);
 });

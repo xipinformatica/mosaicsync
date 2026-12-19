@@ -280,10 +280,7 @@ function stampSettingsMutationClocksFromNormalized(base, intended) {
   return selectActiveSpaceNormalized(result, result.activeSpaceId);
 }
 
-// Trusted internal fast path. Both inputs must already have crossed normalizeState().
-// This exists so persistence/Sync/concurrency code can validate raw boundaries once
-// and carry that proof through adjacent pure transformations instead of traversing
-// and image-hashing the same state tree repeatedly.
+// Both inputs must already be normalized so adjacent transforms can reuse validated artwork.
 export function stampSettingsMutationClocksTrustedNormalized(baseNormalized, intendedNormalized) {
   return stampSettingsMutationClocksFromNormalized(baseNormalized, intendedNormalized);
 }
@@ -382,10 +379,7 @@ export function faviconPreferenceForCandidate(candidate) {
   } catch {}
   if (sourceUrl && image) return `u:${compactFaviconPreferenceHash(sourceUrl)}:${compactFaviconPreferenceHash(image)}`;
   if (sourceUrl) return `u:${compactFaviconPreferenceHash(sourceUrl)}:00000000`;
-  // A manually selected browser candidate must identify the chosen artwork, not
-  // merely say “use whatever this other browser currently caches”. Keep legacy
-  // `b` readable, but new browser choices use the same compact image identity as
-  // other source-less candidates and still synchronize zero image bytes.
+  // Read legacy b. New browser choices identify the selected image without syncing its pixels.
   if (image) return `i:${compactFaviconPreferenceHash(image)}`;
   return browserSource ? "b" : "";
 }
@@ -402,10 +396,7 @@ export function faviconPreferenceMatchesCandidate(preference, candidate) {
     const [, actualUrlHash, actualImageHash] = actual.split(":");
     return wantedUrlHash === actualUrlHash || (wantedImageHash !== "00000000" && wantedImageHash === actualImageHash);
   }
-  // Exact manually selected pixels may be rediscovered through a different
-  // source class on another browser (for example Browser cache here, declared
-  // <link rel=icon> there). Match the compact image identity across `i:`/`u:`
-  // forms without synchronizing the image bytes themselves.
+  // An icon may come from different sources on two devices. Compare identities across i: and u: forms.
   if (wanted.startsWith("i:") && actual.startsWith("u:")) {
     const wantedImageHash = wanted.slice(2);
     const actualImageHash = actual.split(":")[2] || "";
@@ -433,22 +424,15 @@ function normalizeImageSourceUrl(value) {
 export function assetIdForDataUrl(value, memo = null) {
   const cache = memo instanceof Map ? memo : null;
   if (cache?.has(value)) return cache.get(value);
-  if (!isSafeImageDataUrl(value)) {
+  // Canonicalization uses the same bounded parser as isSafeImageDataUrl.
+  // One parse validates the input and supplies the historical hash input.
+  const canonical = canonicalizeImageDataUrl(value);
+  if (!canonical) {
     cache?.set(value, "");
     return "";
   }
-  // Canonicalize legal base64 formatting whitespace before hashing so asset
-  // identity represents image content rather than textual wrapping differences.
-  const canonical = canonicalizeImageDataUrl(value);
-  if (!canonical) return "";
-  // Deterministic 64-bit FNV-1a. This is an identifier/deduplication hash,
-  // not a security primitive. Present synchronized artwork bytes always derive
-  // their own identity; reconstructable/device-only artwork carries no binary
-  // Sync asset ID, and opted-in user artwork is quota-bounded/compressed.
-  // Keep the exact historical 64-bit FNV-1a result without a BigInt multiply
-  // for every character. Four 16-bit limbs make the modulo-2^64 multiply by
-  // FNV's prime (2^40 + 435) exact with ordinary Number arithmetic. BigInt is
-  // used only once at the end to format the existing asset ID.
+  // Historical 64-bit FNV-1a deduplication ID. Four 16-bit limbs keep the product
+  // exact modulo 2^64 with prime 2^40 + 435. BigInt only formats the result.
   let limb0 = 0x2325;
   let limb1 = 0x8422;
   let limb2 = 0x9ce4;
@@ -490,11 +474,7 @@ function reusableAssetId(candidate) {
 }
 
 function assetIdForNormalizedImage(value, candidate, memo = null) {
-  // When bytes are present, content identity must come from those exact bytes.
-  // This closes the same-length replacement edge case where a stale candidate ID
-  // could otherwise survive simply because two different data URLs were equally
-  // long. A candidate is preserved only when this Firefox legitimately has the
-  // Sync record but not the binary asset yet.
+  // Present bytes own the ID even for equal-length replacements. Preserve a candidate only while bytes are pending.
   return value ? assetIdForDataUrl(value, memo) : reusableAssetId(candidate);
 }
 
@@ -520,18 +500,10 @@ function normalizeShortcut(item, index = 0, memo = null) {
     Boolean(image) || Boolean(item.imageSyncData),
     Boolean(item.imageAssetId)
   );
-  // Firefox/imported favicons and web-derived artwork are reconstructable caches,
-  // never binary Sync payloads. Only user-provided local artwork may opt into
-  // storage.sync image bytes. This also migrates grandfathered pre-1.7 favicons
-  // out of the 100 KB asset budget without deleting their local pixels.
+  // Imported and web icons stay reconstructable and device-local, including legacy pre-1.7 icons.
   if (["remote", "favicon", "firefox"].includes(imageSourceKind)) imageSyncKind = "device";
 
-  // Release 1.10 separates the rich local display copy from the tiny binary that may
-  // be sent through Firefox Sync. For pre-1.10 profiles, old synchronized artwork
-  // was already quota-compressed in `image`; adopt that small value as the initial
-  // derivative without changing what the user sees. Large/corrupt legacy values
-  // are not silently published until the UI/background maintenance creates a safe
-  // derivative.
+  // Only small valid pre-1.10 images can serve as initial Sync derivatives. Keep the local original.
   let imageSyncData = imageSyncKind === "sync" && isSafeImageDataUrl(item.imageSyncData)
     ? canonicalizeImageDataUrl(item.imageSyncData)
     : "";
@@ -918,11 +890,7 @@ export function selectActiveSpaceNormalized(normalized, spaceId = DEFAULT_SPACE_
   };
 }
 
-// Trusted internal fast path. Callers must pass a state/workspace that already
-// crossed normalizeState()/normalizeWorkspace(). It deliberately performs no
-// defensive normalization so high-frequency UI mutations do not re-hash the
-// same already-validated artwork tree before the persistence boundary validates
-// the final state again.
+// For normalized inputs only. Persistence validates the final state.
 export function replaceWorkspaceTrustedNormalized(normalized, spaceId, workspace) {
   const id = SPACE_IDS.includes(spaceId) ? spaceId : DEFAULT_SPACE_ID;
   const spaces = { ...normalized.spaces, [id]: workspace };
@@ -965,15 +933,9 @@ export function normalizeState(raw, memo = null) {
     ? source.spaces.work
     : null;
 
-  const spaces = {
-    personal: normalizeWorkspace(personalSource, memo),
-    work: normalizeWorkspace(workSource, memo)
-  };
-
-  // During a live editing session the legacy compatibility view is what the
-  // proven 1.20 UI mutates. Fold it back into the selected workspace at the
-  // normalization/persistence boundary so assignments such as state.shortcuts
-  // remain safe without rewriting the entire UI around Spaces.
+  // The editor can replace the top-level compatibility view. Resolve that
+  // choice before walking either tree. Validate both final sources exactly once.
+  const inputs = { personal: personalSource, work: workSource };
   if (hasSpaces) {
     const activeRaw = source.spaces?.[activeSpaceId];
     const topLevelLooksLive = Array.isArray(source.shortcuts) && source.settings && typeof source.settings === "object";
@@ -984,21 +946,21 @@ export function normalizeState(raw, memo = null) {
       Number(source.settingsModifiedAt) !== Number(activeRaw?.settingsModifiedAt) ||
       Number(source.updatedAt) !== Number(activeRaw?.updatedAt)
     )) {
-      spaces[activeSpaceId] = normalizeWorkspace({
+      inputs[activeSpaceId] = {
         shortcuts: source.shortcuts,
         settings: source.settings,
         settingsClock: source.settingsClock || activeRaw?.settingsClock,
         settingsModifiedAt: source.settingsModifiedAt,
         updatedAt: source.updatedAt
-      }, memo);
+      };
     }
   }
+  const spaces = {
+    personal: normalizeWorkspace(inputs.personal, memo),
+    work: normalizeWorkspace(inputs.work, memo)
+  };
 
-  // Frequently Visited is a profile-level presentation preference even though
-  // actual browser-history suggestions remain device-local. Keep the two
-  // workspace copies normalized to Personal so an unrelated Work settings write
-  // cannot accidentally re-introduce a stale per-Space value during rolling
-  // upgrades. This mirrors values only; it does not advance either settings clock.
+  // Mirror Personal’s Frequently Visited preference into Work without advancing clocks. History stays local.
   const frequentEnabled = spaces.personal.settings.frequentlyVisitedEnabled === true;
   const frequentCount = [3, 5, 8, 10].includes(Number(spaces.personal.settings.frequentlyVisitedCount))
     ? Number(spaces.personal.settings.frequentlyVisitedCount)
@@ -1385,10 +1347,7 @@ function folderToRecord(folder, deviceId) {
 function shortcutToRecord(shortcut, parentId, deviceId) {
   const localSourceKind = normalizeShortcutImageSourceKind(shortcut.imageSourceKind);
   const automaticallyLearnedArtwork = localSourceKind === "favicon" || localSourceKind === "firefox";
-  // Automatically learned site artwork is a device-local cache, not user data.
-  // Do not let a favicon discovery mutate the synchronized shortcut record or
-  // participate in layout/title/URL conflict resolution. Other Firefoxes can
-  // reconstruct the icon from the shortcut URL themselves.
+  // Automatic icons stay device-local and never take part in shortcut conflict resolution.
   const imageKind = automaticallyLearnedArtwork
     ? "none"
     : normalizeImageSyncKind(
@@ -2026,10 +1985,7 @@ export function createCrossSpaceSyncIntent(oldFullState, newFullState, options =
 }
 
 export function localStateSyncClockSignature(state) {
-  // Fast path for storage.onChanged. All synchronized/core mutations advance a
-  // workspace updatedAt or settingsModifiedAt clock; device-local favicon/cache
-  // hydration deliberately does not. Return an empty string for legacy/raw
-  // shapes so callers fall back to the exact semantic signature.
+  // Only core edits advance these clocks. Legacy shapes require the exact semantic signature.
   const source = state && typeof state === "object" ? state : null;
   if (!source || Number(source.schemaVersion) !== STATE_SCHEMA_VERSION || !source.spaces || typeof source.spaces !== "object") return "";
   const parts = [String(STATE_SCHEMA_VERSION)];
@@ -2121,10 +2077,7 @@ function projectStateForSyncSignature(source) {
 }
 
 export function localStateSyncRawSignature(state) {
-  // Current-schema storage writes are already canonical. Project their Sync
-  // semantics directly without copying/validating embedded image strings first.
-  // Returning empty for legacy/raw shapes keeps callers on the exact normalized
-  // fallback instead of making assumptions about old schemas.
+  // Project compact, current-schema writes directly. Return empty for legacy callers to normalize.
   if (!state || typeof state !== "object" || Number(state.schemaVersion) !== STATE_SCHEMA_VERSION || !state.spaces || typeof state.spaces !== "object") return "";
   if (SPACE_IDS.some(spaceId => !state.spaces?.[spaceId] || typeof state.spaces[spaceId] !== "object")) return "";
   return stableStringify(projectStateForSyncSignature(state));

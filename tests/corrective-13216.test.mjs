@@ -113,6 +113,10 @@ function baseContext(state, hydrator) {
     writeBaseline: { revision: "S0" },
     meta: { deviceId: "device-a" },
     stateMutationGeneration: 0,
+    manifestPublished: true,
+    manifestRemoved: false,
+    manifestRequest: 1,
+    renderManifestGeneration: 1,
     failedShortcutRecoveryPending: false,
     spaceSwitchGeneration: 0,
     crossSpacePreviewGeneration: 0,
@@ -170,7 +174,7 @@ test("1.32.1.6 Space switch retries hydration after newer authoritative state an
   ]);
   const hydrator = makeDeferredHydrator();
   const context = vm.createContext(baseContext(oldState, hydrator));
-  installFunctions(context, ["isSettingsOpen", "hydrateSpaceForOwnedOperation", "switchActiveSpace", "saveState"]);
+  installFunctions(context, ["isSettingsOpen", "hydrateSpaceForOwnedOperation", "invalidateManifestPublication", "switchActiveSpace", "saveState"]);
 
   const switching = context.switchActiveSpace("work");
   await Promise.resolve();
@@ -181,6 +185,10 @@ test("1.32.1.6 Space switch retries hydration after newer authoritative state an
   context.stateMutationGeneration += 1;
   hydrator.releaseFirst(clone(oldState));
   await switching;
+  assert.equal(context.manifestPublished, false);
+  assert.equal(context.manifestRemoved, true);
+  assert.equal(context.manifestRequest, 2);
+  assert.equal(context.renderManifestGeneration, 2);
 
   assert.equal(hydrator.calls, 2, "stale hydration must be discarded and retried from current authority");
   assert.equal(context.state.activeSpaceId, "work");

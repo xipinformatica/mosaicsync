@@ -41,6 +41,7 @@ async function openEditor(item = null) {
   const shortcutTitle = field();
   const shortcutUrl = field();
   const context = {
+    bindShortcutEditorOnce() {},
     ensureSecondaryStyles: async () => {},
     shortcutDialog: { open: false, showModal() { this.open = true; } },
     localizeDocument() {}, closeDropChoice() {}, shortcutSyncPrepareGeneration: 0,

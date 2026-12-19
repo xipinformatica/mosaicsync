@@ -101,7 +101,7 @@ function sourceBetween(start, end) {
   return newtab.slice(begin, finish);
 }
 const paintFunction = sourceBetween("  function paintLoadedState(", "  function stateVisualHydrationSignature(");
-const maintenanceFunction = sourceBetween("  function schedulePostPaintMaintenance()", "  const devicePlatformInfoPromise");
+const maintenanceFunction = sourceBetween("  function schedulePostPaintMaintenance()", "  let devicePlatformInfoPromise");
 
 function frequentStartup({ preferenceEnabled = true, preferenceCount = 5, snapshotCount = 5, competingRender = false, updatedSnapshot = false } = {}) {
   const calls = [];
@@ -192,7 +192,7 @@ test("Slice 2: opening Settings immediately renders the retained Sync status bef
     state: { settings: { autoSiteIcons: true } },
     meta: { syncStatus: "waiting" }, lastSyncStatus: { remoteState: "partial" },
     isSettingsOpen: () => !dialog.hidden,
-    closeDropChoice() {}, closeFolder() {},
+    bindSettingsControlsOnce() {}, closeDropChoice() {}, closeFolder() {},
     ensureSecondaryStyles: async () => {}, loadSettingsRefreshDomains: async () => {}, localizeDocument() {},
     refreshGridSettingsControls() {}, populateLanguageSelect() {},
     readShortcutOrderPreference: () => "manual", readShortcutUsage: () => ({}),

@@ -198,6 +198,7 @@ export function startBackground(adapter) {
   const ignoredLocalStateSignatures = new Map();
   const expectedSyncChanges = new Map();
   const deliveredCoreEvidence = new Map();
+  const deliveredPositions = new Map();
   const REMOVED = Symbol("removed");
   const DELIVERED_CORE_EVIDENCE_TTL_MS = Math.max(EXPECTATION_TTL_MS, 10 * 60 * 1000);
   const ASSET_GC_MIN_OBSERVATION_GAP_MS = 12 * 60 * 60 * 1000;
@@ -366,6 +367,9 @@ export function startBackground(adapter) {
     for (const [key, entry] of deliveredCoreEvidence) {
       if (!entry || entry.expiresAt < now) deliveredCoreEvidence.delete(key);
     }
+    for (const [key, entry] of deliveredPositions) {
+      if (entry.expiresAt <= now) deliveredPositions.delete(key);
+    }
     while (deliveredCoreEvidence.size > MAX_EXPECTATIONS) {
       deliveredCoreEvidence.delete(deliveredCoreEvidence.keys().next().value);
     }
@@ -373,6 +377,7 @@ export function startBackground(adapter) {
 
   function clearDeliveredCoreEvidence() {
     deliveredCoreEvidence.clear();
+    deliveredPositions.clear();
   }
 
   function rememberDeliveredCoreEvidence(key, value) {
@@ -401,10 +406,28 @@ export function startBackground(adapter) {
   }
 
   function rememberOverwrittenCoreEvidence(key, oldValue, newValue) {
+    // A replacement or removal invalidates the earlier observation for this key.
+    if (deliveredPositions.has(key)) {
+      if (stableStringify(oldValue) === stableStringify(newValue)) return false;
+      deliveredPositions.delete(key);
+    }
     const oldDescriptor = coreEvidenceDescriptor(key, oldValue);
     const newDescriptor = coreEvidenceDescriptor(key, newValue);
     if (!oldDescriptor || !newDescriptor || oldDescriptor.spaceId !== newDescriptor.spaceId) return false;
-    if (oldValue.deviceId === newValue.deviceId && sameEditRepositioned(oldValue, newValue)) return false;
+    if (oldValue.deviceId === newValue.deviceId && sameEditRepositioned(oldValue, newValue)) {
+      // Only a delivered before/after pair can establish a displaced shortcut.
+      // Keep just the slots and edit identity, with the usual event evidence bound.
+      if (newValue.kind === "shortcut" && !newValue.parentId && typeof newValue.deviceId === "string" && newValue.deviceId &&
+          oldValue.position < 96 && newValue.position < 96 && newValue.modifiedAt > 0) {
+        trimExpectationMap(deliveredPositions, { max: MAX_EXPECTATIONS - 1 });
+        deliveredPositions.set(key, {
+          from: oldValue.position, to: newValue.position,
+          modifiedAt: newValue.modifiedAt, deviceId: newValue.deviceId,
+          expiresAt: Date.now() + DELIVERED_CORE_EVIDENCE_TTL_MS
+        });
+      }
+      return false;
+    }
     if (stableStringify(oldValue) === stableStringify(newValue)) return false;
     return chooseNewerRecord(newValue, oldValue) === oldValue
       ? rememberDeliveredCoreEvidence(key, oldValue)
@@ -6027,6 +6050,29 @@ export function startBackground(adapter) {
     return true;
   }
 
+  // Flattening stamps the reader's ID onto every local record. For a known
+  // peer displacement this can make an old slot look like an unsent local move.
+  // Change only the comparison view. All other fields and safety checks stand.
+  async function onlyObservedPositionsDiffer(spaceId, snapshot, localRecords, localSettings, deletionEvidence) {
+    if (!deliveredPositions.size || !snapshot.dataset?.commitId || !snapshot.dataset.recordFingerprint ||
+        !Number.isSafeInteger(snapshot.dataset.liveRecordCount) || snapshot.dataset.liveRecordCount < 1 ||
+        snapshot.dataset.liveRecordCount > liveRecordCount(snapshot.records) ||
+        await readPendingLocalSyncMutation()) return false;
+    let comparison;
+    for (const [id, local] of localRecords) {
+      const observed = deliveredPositions.get(itemKey(id, spaceId));
+      if (!observed || observed.expiresAt <= Date.now() || observed.deviceId === local.deviceId ||
+          observed.from !== local.position || observed.modifiedAt !== local.modifiedAt ||
+          local.kind !== "shortcut" || local.parentId) continue;
+      const remote = snapshot.records.get(id);
+      if (remote?.deviceId !== observed.deviceId || remote.position !== observed.to ||
+          !sameEditRepositioned(local, remote)) continue;
+      comparison ??= new Map(localRecords);
+      comparison.set(id, { ...local, position: observed.to });
+    }
+    return !!comparison && ledgerContainsOwnChanges(snapshot, comparison, localSettings, deletionEvidence);
+  }
+
   // Cooperative repair is intentionally stricter than ordinary reconciliation.
   // It cannot infer a complete download from elapsed time or a single browser's
   // read. Distinct participating devices must independently attest to the SAME
@@ -6047,7 +6093,8 @@ export function startBackground(adapter) {
     if (await restoreAppliedPositions(spaceId, snapshot, meta, localRecords, localSettings, deletionEvidence)) {
       return { waiting: true, reason: "applied-positions-restored" };
     }
-    if (!ledgerContainsOwnChanges(snapshot, localRecords, localSettings, deletionEvidence)) {
+    if (!ledgerContainsOwnChanges(snapshot, localRecords, localSettings, deletionEvidence) &&
+        !(await onlyObservedPositionsDiffer(spaceId, snapshot, localRecords, localSettings, deletionEvidence))) {
       return { waiting: true, reason: "local-changes-not-delivered" };
     }
     const all = preloaded;

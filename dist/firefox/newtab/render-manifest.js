@@ -104,6 +104,11 @@ function serializeWithinBudget(manifest) {
   return JSON.stringify(manifest);
 }
 
+// A removed entry needs a fresh write even if its projected content matches.
+export function invalidateManifestWrite() {
+  lastSerialized = null;
+}
+
 export function persistRenderManifest(currentState, currentMeta, extraPreviews = null) {
   if (!currentState?.settings || !currentMeta) return false;
   const paintSpaceId = effectivePaintSpaceId(currentState);
