@@ -157,14 +157,24 @@ async function handleCommand(message){
       const ws=structuredClone(model.workspaceStateNormalized(loaded.state,args.space));
       const find=id=>ws.shortcuts.find(item=>item.id===id);
       const x=find(args.id), y=args.swapWith && find(args.swapWith);
-      if(!x || (args.swapWith && !y))throw Error('Missing grid item');
-      const stamp=model.nextMutationTime(ws.updatedAt,x.modifiedAt,y?.modifiedAt);
-      if(y){
-        [x.position,y.position]=[y.position,x.position];
-        y.modifiedAt=stamp;
-      }else if(args.title)x.title=args.title;
-      else throw Error('Expected swap or rename');
-      ws.updatedAt=x.modifiedAt=stamp;
+      if(args.add ? x : (!x || (args.swapWith && !y)))throw Error('Unexpected grid item');
+      const stamp=model.nextMutationTime(ws.updatedAt,x?.modifiedAt,y?.modifiedAt);
+      if(args.add){
+        const used=new Set(ws.shortcuts.map(t=>t.position));
+        let position=0;
+        while(used.has(position))position++;
+        ws.shortcuts.push(shortcut(args.id,args.add,stamp,position));
+      }else if(args.remove){
+        ws.shortcuts.splice(ws.shortcuts.indexOf(x),1);
+      }else{
+        if(y){
+          [x.position,y.position]=[y.position,x.position];
+          y.modifiedAt=stamp;
+        }else if(args.title)x.title=args.title;
+        else throw Error('Expected swap or rename');
+        x.modifiedAt=stamp;
+      }
+      ws.updatedAt=stamp;
       const next=model.replaceWorkspaceNormalized(loaded.state,args.space,ws);
       await storage.writeLocalStateWithBaseline(next,{baseState:loaded.compactBaseline,baseStateIsCompact:true,recordSyncMutation:true});
       const changes={};

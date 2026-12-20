@@ -625,6 +625,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
   let pendingShortcutBuiltinIcon = "";
   let pendingShortcutColorTag = "";
   let shortcutArtworkEdited = false;
+  let originalShortcutTitle = "";
   let shortcutSyncPrepareGeneration = 0;
   let backgroundUploadGeneration = 0;
   let brandingEditor;
@@ -4893,7 +4894,7 @@ ${site.url}`;
     editingSourceSpaceId = state.activeSpaceId;
     editingDestinationSpaceId = state.activeSpaceId;
     shortcutDialogTitle.textContent = item ? t("editShortcut") : t("addShortcut");
-    shortcutTitle.value = item?.title || "";
+    originalShortcutTitle = shortcutTitle.value = item?.title || "";
     shortcutUrl.value = item?.url || "";
     shortcutImageStyle.value = item?.imageStyle || "contain";
     pendingShortcutImage = item?.image || "";
@@ -5408,7 +5409,8 @@ ${site.url}`;
         // Share editable fields. Keep identity, provenance and asset continuity branch-specific.
         const shortcutFields = {
           type: "shortcut",
-          title,
+          title: shortcutArtworkEdited && record?.item.url === url && title === originalShortcutTitle
+            ? record.item.title : title,
           url,
           builtinIcon: pendingShortcutBuiltinIcon,
           colorTag: pendingShortcutColorTag,

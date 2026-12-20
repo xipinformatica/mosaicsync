@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "scope": "primary-file-classification",
   "note": "One primary kind per test file. Some files contain several assertion kinds; this is NOT a code-coverage or assertion-level estimate.",
-  "totalFiles": 269,
+  "totalFiles": 272,
   "counts": {
-    "behavioral": 135,
-    "integration": 52,
+    "behavioral": 136,
+    "integration": 54,
     "static": 81,
     "browser": 1
   },
@@ -687,6 +687,10 @@
       "kind": "integration"
     },
     {
+      "file": "tests/newtab-title-artwork-1330105.test.mjs",
+      "kind": "integration"
+    },
+    {
       "file": "tests/optimization-12414.test.mjs",
       "kind": "behavioral"
     },
@@ -1009,6 +1013,14 @@
     {
       "file": "tests/sync-safety-12788.test.mjs",
       "kind": "static"
+    },
+    {
+      "file": "tests/sync-session-position-1330105.test.mjs",
+      "kind": "behavioral"
+    },
+    {
+      "file": "tests/sync-swap-delete-1330105.test.mjs",
+      "kind": "integration"
     },
     {
       "file": "tests/test-architecture-1301830.test.mjs",

@@ -37,9 +37,11 @@ The full Personal and Work dataset commit markers now carry the persistent reset
 
 **1.33.0.50 shortcut editor improvements:** New shortcuts receive offline hostname-derived names immediately. While typing, suggestions are strictly offline; after leaving the URL field or pressing Enter, previously granted optional website access allows a bounded, credential-free HTML-head lookup. Partial hostnames never cause requests while typing. The result is accepted only for the same editor session and URL, while manually typed names and existing names remain authoritative. The user never sees a permission request merely for naming. The old blanket 1px upward offset for editor buttons was removed after its Linux font regression was independently reproduced; native flex centering is retained until a cross-platform optical fix is validated. Favicon/Sync/Recovery behavior is unchanged.
 
-Current release: 1.33.0.104
+Current release: 1.33.0.105
 
-**1.33.0.104** adds device-local suggestion ordering, inset shortcut colour frames and a live Custom Branding size control. See the [release checklist](docs/QA-1.33.0.104.md). For the next release, [investigate simultaneous New Tab starts](NEXT-BUILD.md) before considering any additional sharing of startup work.
+**1.33.0.105** repairs a rare overlapping swap and deletion case, preserves temporary position evidence across worker wakes and merges independent artwork and title edits. See the [release checklist](docs/QA-1.33.0.105.md) and [P6 follow-up](NEXT-BUILD.md).
+
+**1.33.0.104** added device-local suggestion ordering, inset shortcut colour frames and a live Custom Branding size control. See the [release checklist](docs/QA-1.33.0.104.md).
 
 **1.33.0.103** implements deferred editor binding and addresses two-device Sync stalls after overlapping swaps. A browser storage event must show the same peer moving the same top-level shortcut without changing its edit clock or content. The background keeps a bounded, temporary record of the two positions and edit identity. A matching observation can affect only the ownership check during cooperative repair. Normal merging, record publication, deletion checks, Settings clocks and confirmation by all required devices keep their existing rules. Missing evidence, including after a worker restart, leaves the strict check in effect. See the [release checklist](docs/QA-1.33.0.103.md).
 

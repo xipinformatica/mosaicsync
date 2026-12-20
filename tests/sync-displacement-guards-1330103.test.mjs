@@ -64,6 +64,32 @@ for (const target of ["firefox", "chrome"]) {
     Object.assign(h.local,change);
     assert.equal(await h.approve(),false);
   });
+  check("accepts a delivered automatic shift on its author with an unrelated tombstone",async h=>{
+    h.local.deviceId=h.previous.deviceId;
+    h.local.position=h.previous.position=9;
+    h.remote.position=10;
+    const removed=model.makeTombstone("gone","B",3105);
+    h.snapshot.records.set("gone",removed);
+    h.deletions.set("gone",removed);
+    assert.equal(await h.approve(),false);
+    h.record();
+    assert.equal(await h.approve(),true);
+    assert.equal(h.local.position,9);
+    h.snapshot.records.delete("gone");
+    assert.equal(await h.approve(),false);
+  });
+  check("same-author proof excludes later real moves, edits and pending writes",async h=>{
+    h.local.deviceId=h.previous.deviceId;
+    h.record();
+    assert.equal(await h.approve(),true);
+    for(const delta of [{modifiedAt:201},{position:3},{title:"New title"},{builtinIcon:"star"},{parentId:"p"}]){
+      h.own.set("x",{...h.local,...delta});
+      assert.equal(await h.approve(),false);
+    }
+    h.own.set("x",h.local);
+    h.env.readPendingLocalSyncMutation=async()=>({pending:true});
+    assert.equal(await h.approve(),false);
+  });
   check("does not suppress an intentional same-clock move by a different author",async h=>{
     h.record({...h.previous,deviceId:"B"},h.remote);
     assert.equal(h.env.deliveredPositions.size,0);

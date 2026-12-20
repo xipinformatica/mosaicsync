@@ -1,6 +1,6 @@
 # MosaicSync Privacy
 
-Last updated: 19 December 2026
+Last updated: 20 December 2026
 
 MosaicSync is designed to work without a MosaicSync account, MosaicSync cloud service, advertising SDK, analytics service or telemetry backend.
 
@@ -18,6 +18,8 @@ Depending on the features you use, MosaicSync can store:
 - profile backup/transfer data when you explicitly export a `.mosaicsync` profile.
 
 The canonical application state is stored using browser extension storage APIs.
+
+During Sync, MosaicSync can temporarily remember automatic tile movements in browser session storage. This lets a background worker that restarts during repair distinguish a position correction from a user edit. Each observation contains a Space and shortcut key, device identifiers, old and new positions, an edit timestamp and an expiry. It contains no shortcut titles, URLs or images. At most 256 observations are kept. They stop being usable after ten minutes, even if cleanup occurs later. Disabling or resetting Sync clears this information. These observations stay out of Sync and profile exports.
 
 Large image assets are kept as content-addressed local assets rather than being placed in the small synchronized layout core. A user-created MosaicSync profile backup can include the assets required to reproduce that profile. This includes automatically learned/browser-native favicons when they are part of the profile being exported; those favicon pixels remain excluded from ordinary browser Sync.
 

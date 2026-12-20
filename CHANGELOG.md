@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.33.0.105
+
+- Fix a rare Sync wait after overlapping shortcut swaps and a deletion on two devices.
+- Keep recent automatic position corrections available during a background worker restart in the same browser session.
+- Preserve independent shortcut title and artwork changes made in different tabs.
+
 ## 1.33.0.104
 
 - Drag Frequently Visited sites to rearrange them on this device, use Alt + Left or Right, or restore automatic order.

@@ -12,6 +12,7 @@
  * - keep layout records authoritative and artwork best-effort under browser Sync quota;
  * - never let a newly installed device publish until the user chooses a source.
  */
+import { createPositionSession } from "./sync-position-session.js";
 import { fetchShortcutTitleResponse } from "./shortcut-title-redirects.js";
 import {
   LOCAL_FREQUENT_ORDER_KEY,
@@ -223,6 +224,12 @@ export function startBackground(adapter) {
 
   const PERSONAL_SPACE_ID = "personal";
   const WORK_SPACE_ID = "work";
+  const positionSession = createPositionSession(browser.storage.session, deliveredPositions, {
+    max: MAX_EXPECTATIONS, ttl: DELIVERED_CORE_EVIDENCE_TTL_MS, readMeta: readLocalMeta,
+    equal: (a, b) => stableStringify(a) === stableStringify(b),
+    prefixes: [PERSONAL_SPACE_ID, WORK_SPACE_ID].map(space => syncNamespace(space).itemPrefix)
+  });
+  let positionFlushQueued = false;
 
   // Step 4 keeps Recovery representation, lifecycle decisions and storage
   // mechanics behind explicit browser-neutral seams. The core owns browser
@@ -881,6 +888,8 @@ export function startBackground(adapter) {
   async function observeRemoteResetIntent(intent, meta) {
     if (!validResetIntent(intent)) return null;
     await markIntentionalSyncReset(meta, Number(intent.epoch));
+    clearDeliveredCoreEvidence();
+    await positionSession.reset();
     let next;
     await clearAllPendingSyncRecoveryState(SPACE_IDS_FOR_SYNC, async () => {
       next = await writeLocalMeta({
@@ -1348,12 +1357,22 @@ export function startBackground(adapter) {
       // replaced a deterministically newer value that Firefox had delivered in
       // the tiny read->set publication window, oldValue is the last evidence of
       // that winner. Preserve it before the queued reconciliation reads storage.
+      const priorPosition = deliveredPositions.get(key);
       if (rememberOverwrittenCoreEvidence(key, change.oldValue, change.newValue)) overwrittenEvidenceCount += 1;
+      positionSession.changed(key, priorPosition, change);
       const actual = change.newValue === undefined ? REMOVED : stableStringify(change.newValue);
       if (!consumeSyncChange(key, actual)) {
         if (change.newValue !== undefined) rememberDeliveredCoreEvidence(key, change.newValue);
         unresolvedChanges.push([key, actual]);
       }
+    }
+
+    if (positionSession.pending() && !positionFlushQueued) {
+      positionFlushQueued = true;
+      void enqueue(async () => {
+        positionFlushQueued = false;
+        await positionSession.flush();
+      }, { persistSyncError: false });
     }
 
     if (unresolvedChanges.length || overwrittenEvidenceCount) {
@@ -3958,6 +3977,8 @@ export function startBackground(adapter) {
 
     if (!enabled) {
       clearDeviceSnapshotDecodeCache();
+      clearDeliveredCoreEvidence();
+      await positionSession.reset();
       let next;
       await clearAllPendingSyncRecoveryState(SPACE_IDS_FOR_SYNC, async () => {
         next = await writeLocalMeta({
@@ -6052,8 +6073,9 @@ export function startBackground(adapter) {
     return true;
   }
 
-  // Flattening stamps the reader's ID onto every local record. For a known
-  // peer displacement this can make an old slot look like an unsent local move.
+  // Flattening stamps the reader's ID onto every local record. Even the
+  // original author may still hold the old slot after an automatic shift.
+  // A real move advances modifiedAt. The delivery must preserve its author.
   // Change only the comparison view. All other fields and safety checks stand.
   async function onlyObservedPositionsDiffer(spaceId, snapshot, localRecords, localSettings, deletionEvidence) {
     if (!deliveredPositions.size || !snapshot.dataset?.commitId || !snapshot.dataset.recordFingerprint ||
@@ -6063,7 +6085,7 @@ export function startBackground(adapter) {
     let comparison;
     for (const [id, local] of localRecords) {
       const observed = deliveredPositions.get(itemKey(id, spaceId));
-      if (!observed || observed.expiresAt <= Date.now() || observed.deviceId === local.deviceId ||
+      if (!observed || observed.expiresAt <= Date.now() ||
           observed.from !== local.position || observed.modifiedAt !== local.modifiedAt ||
           local.kind !== "shortcut" || local.parentId) continue;
       const remote = snapshot.records.get(id);
@@ -6095,6 +6117,7 @@ export function startBackground(adapter) {
     if (await restoreAppliedPositions(spaceId, snapshot, meta, localRecords, localSettings, deletionEvidence)) {
       return { waiting: true, reason: "applied-positions-restored" };
     }
+    await positionSession.flush(meta);
     if (!ledgerContainsOwnChanges(snapshot, localRecords, localSettings, deletionEvidence) &&
         !(await onlyObservedPositionsDiffer(spaceId, snapshot, localRecords, localSettings, deletionEvidence))) {
       return { waiting: true, reason: "local-changes-not-delivered" };
@@ -6118,7 +6141,8 @@ export function startBackground(adapter) {
     if (isSnapshotUsable(latest)) return { waiting: false, coherent: true };
     if (liveLedgerWitnessDigest(latest) !== witness.digest ||
         (latest.dataset?.commitId || "") !== witness.datasetCommitId ||
-        !ledgerContainsOwnChanges(latest, localRecords, localSettings, deletionEvidence)) {
+        (!ledgerContainsOwnChanges(latest, localRecords, localSettings, deletionEvidence) &&
+         !(await onlyObservedPositionsDiffer(spaceId, latest, localRecords, localSettings, deletionEvidence)))) {
       return { waiting: true, reason: "ledger-changed-during-handshake" };
     }
     const committed = await datasetRecord(
@@ -6709,6 +6733,7 @@ export function startBackground(adapter) {
       pendingSyncStorageChanges.clear();
       pendingSyncStorageOverwrittenEvidence = 0;
       clearDeliveredCoreEvidence();
+      await positionSession.reset();
       if (browser.storage.session) {
         await browser.storage.session.remove(SESSION_SYNC_EXPECTATIONS_KEY).catch(() => {});
       }

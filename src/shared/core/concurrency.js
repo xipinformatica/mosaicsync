@@ -3,21 +3,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
-/*
- * Cross-context optimistic concurrency helpers.
- *
- * New Tab pages keep an in-memory working copy for responsiveness. Two open
- * New Tabs can therefore mutate different records from the same persisted base
- * before storage.onChanged reaches the second page. These pure helpers rebase
- * only the caller's delta onto the latest persisted state, preserving unrelated
- * concurrent changes rather than replacing the whole workspace with stale data.
- */
+// Rebase only the calling tab's delta onto the latest persisted state.
 import {
   chooseNewerRecord,
   flattenStateNormalized,
   makeSettingsRecordNormalized,
   makeTombstone,
   mergeSettingsRecords,
+  nextMutationTime,
   normalizeState,
   normalizeWorkspace,
   replaceWorkspaceNormalized,
@@ -139,8 +132,24 @@ function applyShortcutArtwork(mergedWorkspace, { baseWorkspace, intendedWorkspac
     const intendedArtworkChanged = intendedItem && artworkChanged(baseItem, intendedItem);
     const latestArtworkChanged = latestItem && artworkChanged(baseItem, latestItem);
 
-    // A delayed automatic lookup must yield to a newer manual choice.
     const cache = intendedItem?.imageIsFallback || ["firefox", "favicon"].includes(intendedItem?.imageSourceKind);
+    // Compose an independent rename and artwork change on the same shortcut.
+    if (baseItem && intendedItem && latestItem && intendedArtworkChanged !== latestArtworkChanged &&
+        intendedRecord?.url === latestRecord?.url && baseItem.url === latestItem.url &&
+        intendedItem.createdAt === baseItem.createdAt && latestItem.createdAt === baseItem.createdAt &&
+        intendedRecord.parentId === latestRecord.parentId && intendedRecord.spaceMoveAt === latestRecord.spaceMoveAt) {
+      const renamed = intendedArtworkChanged ? latestItem : intendedItem;
+      const painted = intendedArtworkChanged ? intendedItem : latestItem;
+      if (painted.title === baseItem.title && renamed.title !== baseItem.title) {
+        target.title = renamed.title;
+        if (!(intendedArtworkChanged && cache) && target.modifiedAt <= latestItem.modifiedAt) {
+          target.modifiedAt = nextMutationTime(latestItem.modifiedAt);
+          mergedWorkspace.updatedAt = Math.max(mergedWorkspace.updatedAt, target.modifiedAt);
+        }
+      }
+    }
+
+    // A delayed automatic lookup must yield to a newer manual choice.
     if (intendedArtworkChanged && intendedRecord && finalRecord.url === intendedRecord.url &&
         !(latestArtworkChanged && cache && latestRecord?.url === finalRecord.url)) {
       copyArtwork(target, intendedItem);

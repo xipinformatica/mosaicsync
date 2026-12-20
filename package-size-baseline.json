@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "browsers": {
     "firefox": {
-      "version": "1.33.0.104",
-      "rawBytes": 2779728,
-      "deflatedBytes": 805845,
+      "version": "1.33.0.105",
+      "rawBytes": 2785564,
+      "deflatedBytes": 807711,
       "categories": {
         "assets": {
           "files": 2,
@@ -12,9 +12,9 @@
           "deflatedBytes": 700
         },
         "background": {
-          "files": 14,
-          "rawBytes": 463029,
-          "deflatedBytes": 112842
+          "files": 15,
+          "rawBytes": 468001,
+          "deflatedBytes": 114617
         },
         "localization": {
           "files": 35,
@@ -43,8 +43,8 @@
         },
         "newtab-js": {
           "files": 23,
-          "rawBytes": 544311,
-          "deflatedBytes": 136785
+          "rawBytes": 544495,
+          "deflatedBytes": 136824
         },
         "other": {
           "files": 1,
@@ -58,8 +58,8 @@
         },
         "shared-core": {
           "files": 28,
-          "rawBytes": 327742,
-          "deflatedBytes": 92940
+          "rawBytes": 328422,
+          "deflatedBytes": 92992
         },
         "wallpapers": {
           "files": 29,
@@ -76,14 +76,14 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 386843,
-          "deflatedBytes": 85713
+          "rawBytes": 387027,
+          "deflatedBytes": 85752
         },
         {
           "path": "background/background-core.js",
           "category": "background",
-          "rawBytes": 365535,
-          "deflatedBytes": 83565
+          "rawBytes": 366714,
+          "deflatedBytes": 83862
         },
         {
           "path": "assets/backgrounds/aether-flow.webp",
@@ -256,9 +256,9 @@
       ]
     },
     "chrome": {
-      "version": "1.33.0.104",
-      "rawBytes": 2804679,
-      "deflatedBytes": 821570,
+      "version": "1.33.0.105",
+      "rawBytes": 2810515,
+      "deflatedBytes": 823438,
       "categories": {
         "assets": {
           "files": 6,
@@ -266,9 +266,9 @@
           "deflatedBytes": 12143
         },
         "background": {
-          "files": 14,
-          "rawBytes": 462406,
-          "deflatedBytes": 112597
+          "files": 15,
+          "rawBytes": 467378,
+          "deflatedBytes": 114372
         },
         "localization": {
           "files": 35,
@@ -278,7 +278,7 @@
         "manifest": {
           "files": 1,
           "rawBytes": 1388,
-          "deflatedBytes": 562
+          "deflatedBytes": 564
         },
         "manifest-localization": {
           "files": 34,
@@ -297,8 +297,8 @@
         },
         "newtab-js": {
           "files": 23,
-          "rawBytes": 544311,
-          "deflatedBytes": 136785
+          "rawBytes": 544495,
+          "deflatedBytes": 136824
         },
         "other": {
           "files": 1,
@@ -312,8 +312,8 @@
         },
         "shared-core": {
           "files": 29,
-          "rawBytes": 342469,
-          "deflatedBytes": 97811
+          "rawBytes": 343149,
+          "deflatedBytes": 97863
         },
         "wallpapers": {
           "files": 29,
@@ -330,14 +330,14 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 386843,
-          "deflatedBytes": 85713
+          "rawBytes": 387027,
+          "deflatedBytes": 85752
         },
         {
           "path": "background/background-core.js",
           "category": "background",
-          "rawBytes": 365535,
-          "deflatedBytes": 83565
+          "rawBytes": 366714,
+          "deflatedBytes": 83862
         },
         {
           "path": "assets/backgrounds/aether-flow.webp",

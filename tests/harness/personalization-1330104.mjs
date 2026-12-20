@@ -205,6 +205,35 @@ export async function exercise(name, {root, browserName, constants:c, FakeElemen
     assert.deepEqual(local.data[S],original);
     return result();
   }
+  if(name.startsWith("edit-peer-")) {
+    const tile=grid.children[7];
+    tile.querySelector(".edit-chip").click();
+    await wait(()=>id("shortcutDialog").open);
+    const oldTitle=id("shortcutTitle").value;
+    assert.equal(oldTitle,"Example 7");
+    const {state:updated,compactBaseline}=await peer.ensureLocalStorage();
+    Object.assign(updated.spaces.personal.shortcuts[7],{title:"Peer rename",modifiedAt:200});
+    updated.updatedAt=200;
+    await peer.writeLocalStateWithBaseline(updated,{baseState:compactBaseline,baseStateIsCompact:true});
+    emit(S,original);
+    await wait(()=>grid.children[7]!==tile);
+    assert.equal(id("shortcutTitle").value,oldTitle);
+    if(name==="edit-peer-clear") id("clearShortcutImage").click();
+    else {
+      id("chooseBuiltinShortcutIcon").click();
+      const icon=id("shortcutBuiltinIconPicker").children.find(x=>x.dataset.builtinIcon==="star");
+      icon.click();
+    }
+    const explicit=name==="edit-peer-explicit";
+    if(explicit) id("shortcutTitle").value="My new title";
+    for(const f of id("shortcutForm").listeners.get("submit"))await f(event("submit",id("shortcutForm")));
+    assert.equal(id("shortcutDialog").open,false);
+    const saved=(await peer.ensureLocalStorage()).state.spaces.personal.shortcuts[7];
+    assert.equal(saved.title,explicit?"My new title":"Peer rename");
+    assert.equal(saved.image,"");
+    assert.equal(saved.builtinIcon,name==="edit-peer-clear"?"":"star");
+    return result();
+  }
   if(edits) {
     const before=[...grid.children], old=before[7];
     if(name==="edit-artwork"){
