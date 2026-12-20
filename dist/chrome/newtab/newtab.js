@@ -15,6 +15,7 @@ import {
   FREQUENTLY_VISITED_PREF_KEY,
   FREQUENTLY_VISITED_COUNT_PREF_KEY,
   FREQUENTLY_VISITED_HIDDEN_DOMAINS_KEY,
+  LOCAL_FREQUENT_ORDER_KEY,
   FREQUENTLY_VISITED_PERMISSION_PROMPTED_KEY,
   FOLDER_DISCOVERY_HINT_KEY,
   DEFAULT_SPACE_PREF_KEY,
@@ -510,14 +511,6 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
   const importProfileFile = document.getElementById("importProfileFile");
   const customBrandingButton = document.getElementById("customBrandingButton");
   const customBrandingDialog = document.getElementById("customBrandingDialog");
-  const customBrandingEnabled = document.getElementById("customBrandingEnabled");
-  const customBrandingTextInput = document.getElementById("customBrandingTextInput");
-  const customBrandingLogoFile = document.getElementById("customBrandingLogoFile");
-  const customBrandingLogoPreview = document.getElementById("customBrandingLogoPreview");
-  const customBrandingLogoImage = document.getElementById("customBrandingLogoImage");
-  const customBrandingLogoEmpty = document.getElementById("customBrandingLogoEmpty");
-  const customBrandingRemoveLogo = document.getElementById("customBrandingRemoveLogo");
-  const customBrandingReset = document.getElementById("customBrandingReset");
   const customBrandingSave = document.getElementById("customBrandingSave");
   const settingsAutoSiteIcons = document.getElementById("settingsAutoSiteIcons");
   const settingsWebAccessStatus = document.getElementById("settingsWebAccessStatus");
@@ -634,9 +627,8 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
   let shortcutArtworkEdited = false;
   let shortcutSyncPrepareGeneration = 0;
   let backgroundUploadGeneration = 0;
-  let customBrandingUploadGeneration = 0;
+  let brandingEditor;
   let customBranding = null;
-  let customBrandingDraft = null;
   let systemThemeResolutionGeneration = 0;
   let detectedFaviconGeneration = 0;
   let detectedFaviconPickerUrl = "";
@@ -695,6 +687,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
   let frequentRefreshTimer = null;
   let frequentRefreshGeneration = 0;
   let frequentLiveRefreshVerified = false;
+  let frequentOrder, candidateRequest, candidateExpiry, pendingNativeStartup;
   let frequentCandidateCacheAt = 0;
   let frequentCandidateCache = [];
   let hiddenFrequentDomains = new Set();
@@ -1419,15 +1412,9 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
     catch { return "manual"; }
   }
 
-  function updateFrequentDragAvailability() {
-    const enabled = shortcutOrderMode !== "recent";
-    for (const card of frequentSitesList?.querySelectorAll?.(".frequent-site-card") || []) card.draggable = enabled;
-  }
-
   function writeShortcutOrderPreference(value) {
     shortcutOrderMode = value === "recent" ? "recent" : "manual";
     try { localStorage.setItem(SHORTCUT_ORDER_PREF_KEY, shortcutOrderMode); } catch {}
-    updateFrequentDragAvailability();
   }
 
   function normalizeShortcutUsageMap(raw) {
@@ -1579,14 +1566,61 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
     try { localStorage.setItem(DEFAULT_SPACE_PREF_KEY, normalized); } catch {}
   }
 
+  function dropFrequentCache() {
+    clearTimeout(candidateExpiry);
+    candidateRequest = null;
+    frequentCandidateCacheAt = 0;
+    frequentCandidateCache = [];
+  }
+
   async function frequentCandidates() {
     const age = Date.now() - frequentCandidateCacheAt;
-    if (frequentCandidateCache.length && age >= 0 && age < FREQUENT_CANDIDATE_CACHE_MS) return frequentCandidateCache;
-    const sites = await getNativeTopSites({ limit: FREQUENT_TOP_SITES_LIMIT });
-    frequentCandidateCache = Array.isArray(sites) ? sites.slice(0, FREQUENT_TOP_SITES_LIMIT) : [];
-    frequentCandidateCacheAt = Date.now();
-    return frequentCandidateCache;
+    if (frequentCandidateCacheAt && age >= 0 && age < FREQUENT_CANDIDATE_CACHE_MS) return frequentCandidateCache;
+    if (candidateRequest) return candidateRequest;
+    dropFrequentCache();
+    const request = getNativeTopSites({ limit: FREQUENT_TOP_SITES_LIMIT, reportFailure: true }).then(sites => {
+      // Only a successful, still-current response may prune saved positions.
+      if (request !== candidateRequest || document.hidden) throw Error("Superseded Top Sites read");
+      frequentCandidateCache = Array.isArray(sites) ? sites.slice(0, FREQUENT_TOP_SITES_LIMIT) : [];
+      frequentCandidateCacheAt = Date.now();
+      candidateExpiry = setTimeout(dropFrequentCache, FREQUENT_CANDIDATE_CACHE_MS);
+      return frequentCandidateCache;
+    });
+    candidateRequest = request;
+    try { return await request; }
+    finally { if (request === candidateRequest) candidateRequest = null; }
   }
+
+  async function orderedSites(sites, current) {
+    try {
+      if (!frequentOrder) {
+        const { createFrequentOrder } = await import("./frequent-order.js");
+        if (!current()) return sites;
+        frequentOrder ??= createFrequentOrder({
+          list: frequentSitesList, options: frequentOptions, t, notify: showToast,
+          refresh: () => scheduleFrequentlyVisitedRefresh(0),
+          setDrag: site => { frequentDragSite = site; },
+          canCopy: () => shortcutOrderMode !== "recent"
+        });
+      }
+      return await frequentOrder.sorted(sites,current);
+    } catch { return sites; }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      frequentRefreshGeneration++;
+      frequentRenderCommitGeneration++;
+      frequentOrder?.end();
+      dropFrequentCache();
+    } else {
+      if (frequentlyVisitedEnabled) scheduleFrequentlyVisitedRefresh(0);
+      if (pendingNativeStartup) {
+        pendingNativeStartup = false;
+        scheduleIdleWork(() => hydrateDeviceFavicons(true).catch(() => {}), 320);
+      }
+    }
+  });
 
   function frequentHostLabel(url) {
     return canonicalSiteHost(url) || hostLabel(url);
@@ -1763,6 +1797,7 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
     addAction(t("addShortcut"), () => addFrequentSiteToMosaicSync(site));
     addAction(t("addToBookmarks"), () => addFrequentSiteToBookmarks(site));
     addAction(t("hideFrequentSite"), () => hideFrequentSite(site));
+    if (frequentOrder?.manual) addAction(t("frequentResetOrder"), frequentOrder.automatic);
     document.body.append(menu);
     frequentContextMenu = menu;
     positionFloatingMenu(menu, clientX, clientY);
@@ -1883,29 +1918,9 @@ import { devMark, devMeasure, devMetricsEnabled } from "../core/perf.js";
       card.className = "frequent-site-card";
       card.href = site.url;
       card.rel = "noreferrer";
-      card.draggable = shortcutOrderMode !== "recent";
+      card.draggable = false;
       card.title = `${site.title || frequentHostLabel(site.url)}
 ${site.url}`;
-      card.addEventListener("dragstart", event => {
-        if (shortcutOrderMode === "recent") {
-          event.preventDefault();
-          frequentDragSite = null;
-          return;
-        }
-        frequentDragSite = {
-          title: String(site?.title || frequentHostLabel(site?.url) || "").trim().slice(0, 120),
-          url: String(site?.url || "")
-        };
-        card.classList.add("dragging");
-        event.dataTransfer.effectAllowed = "copy";
-        event.dataTransfer.setData("text/uri-list", frequentDragSite.url);
-        event.dataTransfer.setData("text/plain", frequentDragSite.url);
-      });
-      card.addEventListener("dragend", () => {
-        frequentDragSite = null;
-        card.classList.remove("dragging");
-        document.querySelectorAll(".shortcut-slot").forEach(el => el.classList.remove("drag-over-empty"));
-      });
       card.addEventListener("contextmenu", event => {
         event.preventDefault();
         event.stopPropagation();
@@ -1914,6 +1929,7 @@ ${site.url}`;
       if (typeof site.favicon === "string" && site.favicon.startsWith("data:image/")) {
         const icon = document.createElement("img");
         icon.className = "frequent-site-icon";
+        icon.draggable = false;
         icon.decoding = "async";
         icon.src = site.favicon;
         icon.alt = "";
@@ -2049,10 +2065,11 @@ ${site.url}`;
 
   async function refreshFrequentlyVisited() {
     const generation = ++frequentRefreshGeneration;
-    // Any full refresh supersedes the previous proof until the current browser
-    // permission, live render and session projection all commit successfully.
+    const verified = frequentLiveRefreshVerified;
     frequentLiveRefreshVerified = false;
     if (!frequentlyVisitedEnabled) {
+      dropFrequentCache();
+      frequentOrder?.clear();
       renderFrequentlyVisited([]);
       updateFrequentRenderSnapshot([]);
       setFrequentlyVisitedStatus("frequentHidden");
@@ -2064,6 +2081,8 @@ ${site.url}`;
     try { permitted = await hasTopSitesPermission(); } catch {}
     if (generation !== frequentRefreshGeneration) return;
     if (!permitted) {
+      dropFrequentCache();
+      frequentOrder?.clear();
       renderFrequentlyVisited([]);
       updateFrequentRenderSnapshot([]);
       setFrequentlyVisitedStatus("frequentPermissionRequired");
@@ -2073,10 +2092,8 @@ ${site.url}`;
     }
     setFrequentlyVisitedPermissionActionVisible(false);
     setFrequentlyVisitedPermissionRecoveryVisible(false);
+    if (document.hidden) return;
     try {
-      // Ask Firefox for a broad candidate pool first, then filter. Requesting only
-      // a handful before removing explicit shortcuts could leave fewer than five
-      // suggestions even when Firefox had more valid candidates available.
       const explicitHosts = frequentExplicitHostsForState(state, stateMutationGeneration);
       const sites = await frequentCandidates();
       if (generation !== frequentRefreshGeneration) return;
@@ -2090,23 +2107,42 @@ ${site.url}`;
         filtered.push(site);
         if (filtered.length >= frequentlyVisitedCount) break;
       }
-      // Live rendering keeps the browser's original favicon candidate. The tiny
-      // first-paint derivative is a disposable session-only copy and must never
-      // become a prerequisite for, or downgrade, the live strip.
-      frequentLiveSites = filtered.slice(0, frequentlyVisitedCount);
+      const current = () => generation === frequentRefreshGeneration && !document.hidden;
+      const ordered = await orderedSites(filtered, current);
+      if (!current()) return;
+      const reuse = frequentOrder?.reuse(ordered, frequentlyVisitedCount);
+      if (reuse && verified) {
+        const previous = frequentLiveSites;
+        const saved = frequentRenderSnapshot?.sites;
+        // A pure move can reuse the already bounded session images as well.
+        if (saved?.length === ordered.length && previous.length === ordered.length &&
+            previous.every((site,i) => saved[i]?.url === site.url)) {
+          if (!previous.every((site,i) => site.url === ordered[i].url)) {
+            updateFrequentRenderSnapshot(ordered.map(site => saved[previous.findIndex(old => old.url === site.url)]));
+            frequentLiveSites = ordered;
+          }
+          frequentLiveRefreshVerified = true;
+          return;
+        }
+      }
+      frequentLiveSites = ordered;
       const sessionProjectionPromise = typeof prepareFrequentlyVisitedSites === "function"
         ? prepareFrequentlyVisitedSites(frequentLiveSites)
         : Promise.resolve(frequentLiveSites);
-      const committed = await renderFrequentlyVisited(frequentLiveSites);
+      const committed = reuse || await renderFrequentlyVisited(frequentLiveSites);
       if (committed === false || generation !== frequentRefreshGeneration) return;
+      if (!reuse) frequentOrder?.activate(frequentLiveSites, frequentlyVisitedCount);
       const prepared = await sessionProjectionPromise;
       if (generation !== frequentRefreshGeneration) return;
       updateFrequentRenderSnapshot(prepared);
       setFrequentlyVisitedStatus("frequentDeviceLocalStatus");
       frequentLiveRefreshVerified = true;
     } catch {
-      const cached = frequentRenderSnapshot?.enabled === true ? (frequentRenderSnapshot.sites || []) : [];
-      renderFrequentlyVisited(cached, { authoritative: false });
+      if (generation !== frequentRefreshGeneration) return;
+      if (!verified) {
+        const cached = frequentRenderSnapshot?.enabled === true ? (frequentRenderSnapshot.sites || []) : [];
+        renderFrequentlyVisited(cached, { authoritative: false });
+      }
       setFrequentlyVisitedStatus("frequentReadFailed");
     }
   }
@@ -2187,8 +2223,8 @@ ${site.url}`;
   }
 
 
-  function paintBrandIdentity(branding) {
-    customBranding = branding;
+  function paintBrandIdentity(branding, preview = false) {
+    if (!preview) customBranding = branding;
     const visible = Boolean(branding?.enabled && (branding?.logo || branding?.text));
 
     // Custom Branding owns the existing MosaicSync identity slot. It never
@@ -2200,7 +2236,9 @@ ${site.url}`;
 
     if (!visible) {
       if (brandMark) {
-        brandMark.src = "../assets/icon.svg";
+        brandMark.onload = null;
+        brandMark.style.width = "";
+        if (brandMark.getAttribute("src") !== "../assets/icon.svg") brandMark.src = "../assets/icon.svg";
         brandMark.hidden = false;
       }
       if (brandName) {
@@ -2212,9 +2250,19 @@ ${site.url}`;
 
     if (brandMark) {
       if (branding.logo) {
-        brandMark.src = branding.logo;
+        const scale = branding.logoScale || 100;
+        // Size from intrinsic dimensions so even small logos can enlarge.
+        const resize = () => {
+          const w = brandMark.naturalWidth, h = brandMark.naturalHeight;
+          if (w && h) brandMark.style.width = Math.min(w, 180, 52 * w / h) * scale / 100 + "px";
+        };
+        brandMark.onload = resize;
+        if (brandMark.getAttribute("src") !== branding.logo) brandMark.src = branding.logo;
+        if (brandMark.complete) resize();
         brandMark.hidden = false;
       } else {
+        brandMark.onload = null;
+        brandMark.removeAttribute("src");
         brandMark.hidden = true;
       }
     }
@@ -2237,18 +2285,6 @@ ${site.url}`;
     return branding;
   }
 
-  function refreshCustomBrandingPreview() {
-    const draft = customBrandingDraft || { enabled: false, text: "", logo: "" };
-    if (customBrandingEnabled) customBrandingEnabled.checked = draft.enabled === true;
-    if (customBrandingTextInput) customBrandingTextInput.value = typeof draft.text === "string" ? draft.text : "";
-    if (customBrandingLogoImage) {
-      if (draft.logo) { customBrandingLogoImage.src = draft.logo; customBrandingLogoImage.hidden = false; }
-      else { customBrandingLogoImage.hidden = true; customBrandingLogoImage.removeAttribute("src"); }
-    }
-    if (customBrandingLogoEmpty) customBrandingLogoEmpty.hidden = Boolean(draft.logo);
-    if (customBrandingRemoveLogo) customBrandingRemoveLogo.disabled = !draft.logo;
-  }
-
   async function openCustomBrandingDialog() {
     // Child-dialog preparation crosses several asynchronous boundaries. Capture the
     // Settings ownership epoch before doing any of that work so a close (and even a
@@ -2266,9 +2302,15 @@ ${site.url}`;
     const brandingDraft = { ...(await module.readCustomBranding({ failClosed: true })) };
     if (!stillOwnedBySettings()) return;
 
-    customBrandingDraft = brandingDraft;
-    customBrandingUploadGeneration += 1;
-    refreshCustomBrandingPreview();
+    const editor = await import("./branding-editor.js");
+    if (!stillOwnedBySettings() || customBrandingDialog.open) return;
+    brandingEditor ??= editor.createBrandingEditor({
+      dialog: customBrandingDialog, saveButton: customBrandingSave,
+      optimizeImageFile, t, showToast, closeDialog, paintBrandIdentity,
+      restore: () => paintBrandIdentity(customBranding)
+    });
+    customBranding = brandingDraft;
+    brandingEditor.open(brandingDraft);
     localizeDocument(customBrandingDialog);
     if (!customBrandingDialog?.open) customBrandingDialog?.showModal();
   }
@@ -2314,7 +2356,7 @@ ${site.url}`;
 
     // Show browser-native cached favicons as early as possible, then let the
     // background quality resolver upgrade them. Neither path delays first paint.
-    scheduleIdleWork(() => hydrateDeviceFavicons().catch(() => {}), 320);
+    scheduleIdleWork(() => hydrateDeviceFavicons(true).catch(() => {}), 320);
     scheduleIdleWork(() => requestMissingSiteIcons(), 650);
 
     // Firefox normally delivers storage.sync change events, but MV3 event pages
@@ -3500,9 +3542,8 @@ ${site.url}`;
     return item.type === "folder" ? createFolderSlot(item) : createShortcutSlot(item);
   }
 
-  // Only an isolated top-level rename qualifies. Replace the whole slot so
-  // artwork fallbacks, navigation, accessibility and editor closures stay paired.
-  function patchSingleRename(before) {
+  // Rebuild one complete slot only for an isolated edit at the same address.
+  function patchSingleTileEdit(before) {
     if (!before || !launcherAuthorityVerified || grid.inert || grid.hidden ||
         activeFolderId || !folderPopover.hidden || isSettingsOpen() || isAwaitingRemote() ||
         shortcutOrderMode !== "manual" || dragId || crossSpaceDrag || pendingDrop ||
@@ -3510,21 +3551,19 @@ ${site.url}`;
         before.activeSpaceId !== state.activeSpaceId || !jsonValueEqual(before.settings, state.settings) ||
         before.shortcuts.length !== state.shortcuts.length ||
         grid.children.length !== state.settings.columns * state.settings.rows) return false;
-    let renamed = null;
+    let edited = null;
     for (let i = 0; i < state.shortcuts.length; i++) {
       const old = before.shortcuts[i], item = state.shortcuts[i];
-      if (old.title === item.title) {
-        if (!jsonValueEqual(old, item)) return false;
-      } else {
-        if (renamed || item.type !== "shortcut" ||
-            !jsonValueEqual({ ...old, title: item.title, modifiedAt: item.modifiedAt }, item)) return false;
-        renamed = item;
-      }
+      if (jsonValueEqual(old, item)) continue;
+      if (edited || item.type !== "shortcut" || old.type !== "shortcut" ||
+          old.id !== item.id || old.url !== item.url || old.position !== item.position ||
+          old.createdAt !== item.createdAt || old.spaceMoveAt !== item.spaceMoveAt) return false;
+      edited = item;
     }
-    if (!renamed) return false;
-    const slot = grid.children[renamed.position];
-    if (slot?.dataset.id !== renamed.id || slot.dataset.interactive !== "true") return false;
-    const next = createTopLevelSlot(renamed);
+    if (!edited) return false;
+    const slot = grid.children[edited.position];
+    if (slot?.dataset.id !== edited.id || slot.dataset.interactive !== "true") return false;
+    const next = createTopLevelSlot(edited);
     if (next.dataset.interactive !== "true") return false;
     const focus = slot.contains(document.activeElement)
       ? next.querySelector(document.activeElement.matches(".edit-chip") ? ".edit-chip" : ".shortcut-card")
@@ -3760,6 +3799,7 @@ ${site.url}`;
     slot.addEventListener("dragleave", () => slot.classList.remove("drag-over"));
 
     slot.addEventListener("drop", event => {
+      if (frequentDragSite) { event.preventDefault(); return; }
       if (bookmarkDrag) {
         event.preventDefault();
         event.stopPropagation();
@@ -4962,10 +5002,14 @@ ${site.url}`;
   }
 
   shortcutDialog?.addEventListener("close", () => {
+    if (shortcutDialog.open) return;
     shortcutSyncPrepareGeneration += 1;
     if (shortcutWebImageDialog?.open) shortcutWebImageDialog.close();
     resetDetectedFaviconPicker();
     invalidateShortcutNameSuggestion();
+    pendingShortcutImage = pendingShortcutSyncData = pendingShortcutImageSourceUrl = "";
+    imagePreview.replaceChildren();
+    shortcutImageFile.value = "";
   });
 
   function updateImagePreview() {
@@ -5377,8 +5421,8 @@ ${site.url}`;
           imageIsFallback: pendingShortcutImageIsFallback,
           imageStyle: shortcutImageStyle.value === "cover" ? "cover" : "contain"
         };
-        const beforeRename = record && !record.parentFolder && !movedAcrossSpaces && !switchedToPersistedSpace &&
-          !webAccessPermissionPromise && !shortcutArtworkEdited && record.item.title !== title
+        const beforeEdit = record && !record.parentFolder && !movedAcrossSpaces && !switchedToPersistedSpace &&
+          !webAccessPermissionPromise && record.item.url === url
           ? { generation: stateMutationGeneration, activeSpaceId: state.activeSpaceId,
               settings: { ...state.settings }, shortcuts: state.shortcuts.slice() }
           : null;
@@ -5478,7 +5522,7 @@ ${site.url}`;
               modifiedAt: persistedNewShortcut.modifiedAt
             }
           : null;
-        if (!beforeRename || stateMutationGeneration !== beforeRename.generation + 1 || !patchSingleRename(beforeRename)) render();
+        if (!beforeEdit || stateMutationGeneration !== beforeEdit.generation + 1 || !patchSingleTileEdit(beforeEdit)) render();
         shortcutSyncPrepareGeneration += 1;
         closeDialog(shortcutDialog);
         if (postSaveName) void runPostSaveShortcutNameEnrichment(postSaveName);
@@ -5610,7 +5654,8 @@ ${site.url}`;
     }
   }
 
-  async function hydrateDeviceFavicons() {
+  async function hydrateDeviceFavicons(startup = false) {
+    if (startup && document.hidden) { pendingNativeStartup = true; return; }
     const deviceShortcuts = [];
     for (const item of state.shortcuts) {
       if (item.type === "folder") {
@@ -5629,7 +5674,12 @@ ${site.url}`;
     }));
     if (!(await hasTopSitesPermission())) return;
 
-    const sites = await getNativeTopSites({ limit: 100 });
+    if (startup && document.hidden) { pendingNativeStartup = true; return; }
+    // Both startup consumers request the same bounded native list. Explicit
+    // refreshes and the disabled-strip path retain their independent lookup.
+    const sites = startup && frequentlyVisitedEnabled
+      ? await frequentCandidates()
+      : await getNativeTopSites({ limit: 100 });
     if (!Array.isArray(sites) || !sites.length) return;
 
     // Reject unsupported native images before saving.
@@ -6303,6 +6353,7 @@ ${site.url}`;
     if (wallpaperGalleryDialog?.open) renderWallpaperGallery();
     render();
     updateSyncUi(meta, lastSyncStatus);
+    frequentOrder?.labels();
     setFrequentlyVisitedStatus(frequentlyVisitedStatusKey);
     bookmarksController?.refreshLocalizedUi();
     if (isSettingsOpen()) {
@@ -6451,66 +6502,7 @@ ${site.url}`;
     settingsDarkWallpaperDim?.addEventListener("change", persistBackgroundSettingsImmediately);
 
     customBrandingButton?.addEventListener("click", () => { void openCustomBrandingDialog().catch(error => showToast(localizePresentationError(error, "operationFailed"))); });
-    customBrandingDialog?.addEventListener("close", () => { customBrandingUploadGeneration += 1; customBrandingDraft = null; });
-    customBrandingLogoFile?.addEventListener("change", async () => {
-      const file = customBrandingLogoFile.files?.[0];
-      customBrandingLogoFile.value = "";
-      if (!file) return;
-      const generation = ++customBrandingUploadGeneration;
-      try {
-        const module = await loadCustomBrandingModule();
-        if (!module.CUSTOM_BRANDING_ALLOWED_MIME_TYPES.includes(String(file.type || "").toLowerCase())) {
-          throw new Error(t("brandingLogoInvalid"));
-        }
-        const optimized = await optimizeImageFile(file, {
-          maxWidth: module.CUSTOM_BRANDING_LOGO_MAX_WIDTH,
-          maxHeight: module.CUSTOM_BRANDING_LOGO_MAX_HEIGHT,
-          minWidth: 120,
-          minHeight: 48,
-          targetBytes: module.CUSTOM_BRANDING_LOGO_TARGET_BYTES,
-          initialQuality: 0.94,
-          maxInputBytes: module.CUSTOM_BRANDING_LOGO_INPUT_MAX_BYTES
-        });
-        if (generation !== customBrandingUploadGeneration || !customBrandingDialog?.open) return;
-        customBrandingDraft = { ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING), logo: module.normalizeCustomBrandingLogo(optimized, { strict: true }) };
-        refreshCustomBrandingPreview();
-      } catch (error) {
-        console.warn(`${PRODUCT_NAME}: Custom Branding logo rejected`, error);
-        showToast(t("brandingLogoInvalid"));
-      }
-    });
-    customBrandingRemoveLogo?.addEventListener("click", async () => {
-      const module = await loadCustomBrandingModule();
-      customBrandingUploadGeneration += 1;
-      customBrandingDraft = { ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING), logo: "" };
-      refreshCustomBrandingPreview();
-    });
-    customBrandingReset?.addEventListener("click", async () => {
-      const module = await loadCustomBrandingModule();
-      customBrandingUploadGeneration += 1;
-      customBrandingDraft = { ...module.DEFAULT_CUSTOM_BRANDING };
-      refreshCustomBrandingPreview();
-    });
-    customBrandingSave?.addEventListener("click", async () => {
-      customBrandingSave.disabled = true;
-      try {
-        const module = await loadCustomBrandingModule();
-        const saved = await module.writeCustomBranding({
-          ...(customBrandingDraft || module.DEFAULT_CUSTOM_BRANDING),
-          enabled: customBrandingEnabled?.checked === true,
-          text: customBrandingTextInput?.value ?? ""
-        });
-        customBranding = saved;
-        paintBrandIdentity(saved);
-        closeDialog(customBrandingDialog);
-        showToast(t("brandingSaved"));
-      } catch (error) {
-        console.error(error);
-        showToast(t("brandingSaveFailed"));
-      } finally {
-        customBrandingSave.disabled = false;
-      }
-    });
+    customBrandingSave?.addEventListener("click", () => void brandingEditor?.save());
 
     settingsBackgroundFile.addEventListener("change", async () => {
       const file = settingsBackgroundFile.files?.[0];
@@ -6752,6 +6744,12 @@ ${site.url}`;
     // Top Sites is independent from Website Access. Do not wake favicon/Web
     // Access machinery for a history permission change.
     if (permissionChangeAffectsTopSites(change) && frequentlyVisitedEnabled) {
+      frequentRefreshGeneration++;
+      dropFrequentCache();
+      frequentOrder?.clear();
+      closeFrequentContextMenu();
+      renderFrequentlyVisited([]);
+      updateFrequentRenderSnapshot([]);
       scheduleFrequentlyVisitedRefresh(0);
     }
   });
@@ -6770,8 +6768,7 @@ ${site.url}`;
     if (permissionChangeAffectsTopSites(change) && frequentlyVisitedEnabled) {
       if (frequentSyncPermissionDialog?.open) frequentSyncPermissionDialog.close();
       void clearSessionFrequentlyVisitedSuppression().finally(() => {
-        frequentCandidateCacheAt = 0;
-        frequentCandidateCache = [];
+        dropFrequentCache();
         scheduleFrequentlyVisitedRefresh(0);
       });
     }
@@ -7700,10 +7697,13 @@ ${site.url}`;
       folderDiscoveryHint?.suppress();
       return;
     }
+    if (event.key === FREQUENTLY_VISITED_HIDDEN_DOMAINS_KEY) {
+      hiddenFrequentDomains = readHiddenFrequentDomains();
+      scheduleFrequentlyVisitedRefresh(0);
+    }
     if (event.key === SHORTCUT_ORDER_PREF_KEY) {
       shortcutOrderMode = readShortcutOrderPreference();
       if (settingsShortcutOrder) settingsShortcutOrder.value = shortcutOrderMode;
-      updateFrequentDragAvailability();
       if (!isAwaitingRemote()) requestLauncherRenderAfterExternalState();
       if (shortcutOrderMode !== "recent") folderDiscoveryHint?.rearmPointer();
       scheduleRenderManifestRefresh(state, meta);
@@ -7768,8 +7768,7 @@ ${site.url}`;
   function refreshFrequentlyVisitedAfterPermissionGrant() {
     setFrequentlyVisitedPermissionActionVisible(false);
     setFrequentlyVisitedPermissionRecoveryVisible(false);
-    frequentCandidateCacheAt = 0;
-    frequentCandidateCache = [];
+    dropFrequentCache();
     return refreshFrequentlyVisited();
   }
 
@@ -7788,8 +7787,8 @@ ${site.url}`;
           if (frequentSyncPermissionDialog?.open) frequentSyncPermissionDialog.close();
           setFrequentlyVisitedPermissionActionVisible(false);
           setFrequentlyVisitedPermissionRecoveryVisible(false);
-          frequentCandidateCacheAt = 0;
-          frequentCandidateCache = [];
+          dropFrequentCache();
+          frequentOrder?.clear();
           frequentRefreshGeneration += 1;
           renderFrequentlyVisited([]);
           updateFrequentRenderSnapshot([]);
@@ -8030,8 +8029,8 @@ ${site.url}`;
   }
 
   document.addEventListener("dragover", event => {
-    if (!bookmarkDrag || event.defaultPrevented) return;
-    // A dragged browser bookmark carries a normal URL in DataTransfer. Prevent
+    if ((!bookmarkDrag && !frequentDragSite) || event.defaultPrevented) return;
+    // A bookmark or suggestion carries a normal URL in DataTransfer. Prevent
     // an unhandled drop from navigating the extension page while still allowing
     // explicit launcher targets to opt in with their own copy dropEffect.
     event.preventDefault();
@@ -8039,7 +8038,7 @@ ${site.url}`;
   });
 
   document.addEventListener("drop", event => {
-    if (!bookmarkDrag || event.defaultPrevented) return;
+    if ((!bookmarkDrag && !frequentDragSite) || event.defaultPrevented) return;
     event.preventDefault();
   });
 
@@ -8066,6 +8065,7 @@ ${site.url}`;
 
   document.addEventListener("keydown", event => {
     if (event.key === "Escape") {
+      frequentOrder?.end();
       closeFrequentContextMenu();
       bookmarksController?.closeColorMenu();
       // Settings is deliberately not a native <dialog> anymore, so preserve the
@@ -8187,6 +8187,10 @@ ${site.url}`;
   browser.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
 
+    const orderChange = changes[LOCAL_FREQUENT_ORDER_KEY];
+    if (frequentlyVisitedEnabled && orderChange && !jsonValueEqual(orderChange.oldValue, orderChange.newValue)) {
+      frequentOrder?.changed(orderChange.newValue);
+    }
     const brandingChange = changes[LOCAL_CUSTOM_BRANDING_KEY];
     if (brandingChange) {
       void loadCustomBrandingModule().then(module => {
@@ -8231,8 +8235,7 @@ ${site.url}`;
             syncFrequentlyVisitedLocalsFromState(state);
             refreshSettingsControlsAfterExternalState(previousStateForSettingsRefresh);
             if (previousFrequentEnabled !== frequentlyVisitedEnabled || previousFrequentCount !== frequentlyVisitedCount) {
-              frequentCandidateCacheAt = 0;
-              frequentCandidateCache = [];
+              dropFrequentCache();
               if (!frequentlyVisitedEnabled) {
                 clearFrequentlyVisitedPermissionPrompted();
                 if (frequentSyncPermissionDialog?.open) frequentSyncPermissionDialog.close();
@@ -8247,7 +8250,7 @@ ${site.url}`;
               shortcutOrderMode !== "recent" &&
               !isAwaitingRemote(meta) &&
               manualGridRenderEquivalent(previousStateForSettingsRefresh, state) ||
-              patchSingleRename(previousStateForSettingsRefresh);
+              patchSingleTileEdit(previousStateForSettingsRefresh);
             reconcileLauncherAfterExternalState({ renderGrid: !canSkipExternalGridRender });
             updateSpaceSwitcher();
             scheduleAppearanceHintRefresh(state.settings);

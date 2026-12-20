@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.33.0.104
+
+- Drag Frequently Visited sites to rearrange them on this device, use Alt + Left or Right, or restore automatic order.
+- Extend the selected shortcut colour around the tile and keep the dots in folder previews.
+- Preview a custom New Tab logo at 50–150% and save the size without changing the image.
+- Reuse unchanged suggestions and shortcut tiles, defer hidden-tab work and release temporary previews sooner.
+
 ## 1.33.0.103
 
 - Fixed a Sync stall after overlapping shortcut swaps with delayed updates in Personal or Work.

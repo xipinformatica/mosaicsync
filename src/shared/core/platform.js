@@ -5,13 +5,14 @@
  */
 export const PLATFORM_ID = "firefox";
 
-export async function getNativeTopSites({ limit = 100 } = {}) {
+export async function getNativeTopSites({ limit = 100, reportFailure = false } = {}) {
   if (!browser.topSites?.get) return [];
   const requested = Math.max(1, Number(limit) || 100);
   try {
     const sites = await browser.topSites.get({ newtab: true, includeFavicon: true, limit: requested });
     return Array.isArray(sites) ? sites.slice(0, requested) : [];
-  } catch {
+  } catch (error) {
+    if (reportFailure) throw error;
     return [];
   }
 }

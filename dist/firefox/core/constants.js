@@ -8,7 +8,7 @@
  * Keep persisted/synchronized key names stable: changing them is a data migration.
  */
 export const PRODUCT_NAME = "MosaicSync";
-export const VERSION = "1.33.0.103";
+export const VERSION = "1.33.0.104";
 export const DONATE_URL = "https://ko-fi.com/mosaicsync";
 export const SUPPORT_EMAIL = "mosaicsync@xipinformatica.cat";
 export const SUPPORT_URL = `mailto:${SUPPORT_EMAIL}`;
@@ -39,6 +39,7 @@ export const RENDER_MANIFEST_KEY = "mosaicsync.render-manifest.v1";
 // centralized so maintenance code and both browser builds cannot silently drift.
 export const FREQUENTLY_VISITED_PREF_KEY = "mosaicsync.frequently-visited.v1";
 export const FREQUENTLY_VISITED_COUNT_PREF_KEY = "mosaicsync.frequently-visited-count.v1";
+export const LOCAL_FREQUENT_ORDER_KEY = "mosaicsync.frequent-order.v1";
 export const FREQUENTLY_VISITED_HIDDEN_DOMAINS_KEY = "mosaicsync.frequently-visited-hidden-domains.v1";
 export const FREQUENTLY_VISITED_PERMISSION_PROMPTED_KEY = "mosaicsync.frequently-visited-permission-prompted.v1";
 export const DEFAULT_SPACE_PREF_KEY = "mosaicsync.default-space.v1";

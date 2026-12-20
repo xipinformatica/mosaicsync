@@ -87,11 +87,17 @@ export function normalizeCustomBranding(value, { strict = false } = {}) {
   if (strict && value.enabled != null && typeof value.enabled !== "boolean") {
     throw new Error("Invalid custom branding state.");
   }
+  const logo = normalizeCustomBrandingLogo(value.logo, { strict });
+  const scale = value.logoScale ?? 100;
+  const valid = Number.isInteger(scale) && scale >= 50 && scale <= 150;
+  if (strict && !valid) throw new Error("Invalid custom branding data.");
   return {
     schemaVersion: CUSTOM_BRANDING_SCHEMA_VERSION,
     enabled: value.enabled === true,
     text: normalizeText(value.text, { strict }),
-    logo: normalizeCustomBrandingLogo(value.logo, { strict })
+    logo,
+    // Preserve the exact v1 shape for existing and default-size logos.
+    ...(logo && valid && scale !== 100 ? { logoScale: scale } : {})
   };
 }
 
@@ -110,9 +116,16 @@ export async function readCustomBranding({ failClosed = false } = {}) {
   }
 }
 
-export async function writeCustomBranding(value) {
+export async function writeCustomBranding(value, { baseline } = {}) {
   const branding = normalizeCustomBranding(value, { strict: true });
   return withCustomBrandingWriteLock(async () => {
+    if (baseline) {
+      const current = await readCustomBranding({ failClosed: true });
+      if (current.logo !== baseline.logo || current.text !== baseline.text ||
+          current.enabled !== baseline.enabled || current.logoScale !== baseline.logoScale) {
+        throw new Error("Custom branding changed in another tab.");
+      }
+    }
     await browser.storage.local.set({ [LOCAL_CUSTOM_BRANDING_KEY]: branding });
     return branding;
   });

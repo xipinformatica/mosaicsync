@@ -76,13 +76,15 @@ test("1.33.0.10 frozen Step-5A measurements remain reproducible on later Snow Le
     // .62 retires the old two-step branding import and its rollback helper:
     // two local reads, two local writes, and the conditional rollback remove
     // are gone. The single atomic profile write already existed.
-    "local.remove": frozen.directStorageCallSites.byOperation["local.remove"],
-    "local.set": frozen.directStorageCallSites.byOperation["local.set"] - 1, // .99 includes the first Spaces backup in the migration write
+    // .104 adds order reads, explicit moves, pruning, reset and permission cleanup.
+    // These are static call sites. All routine runtime ceilings below stay frozen.
+    "local.remove": frozen.directStorageCallSites.byOperation["local.remove"] + 3,
+    "local.set": frozen.directStorageCallSites.byOperation["local.set"] - 1 + 2, // .99 includes the first Spaces backup in the migration write
     // Stage 2D adds two atomic journal/metadata persistence helpers. These
     // execute only on deletions and explicit reset/import, not routine watches.
     // ED-1 adds one conditional durable recovery read, while .62 removes
     // the two obsolete branding import/rollback reads.
-    "local.get": frozen.directStorageCallSites.byOperation["local.get"] + 2,
+    "local.get": frozen.directStorageCallSites.byOperation["local.get"] + 2 + 1,
     // Clear Sync copy reads the browser's own Sync byte count once before planning
     // reset capacity (explicit user action only; routine reads are unchanged).
     "sync.getBytesInUse": frozen.directStorageCallSites.byOperation["sync.getBytesInUse"] + 1

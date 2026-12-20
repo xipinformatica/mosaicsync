@@ -237,6 +237,7 @@ globalThis.__mosaicsyncStartupTiming = { version: 1, phases: {} };
 globalThis.__mosaicsyncBootGrid = { manifest: null, painted: false };
 
 const listeners = { storageChanged: [], permissionsAdded: [], permissionsRemoved: [], runtimeMessage: [] };
+byId.get("frequentSitesSection").append(byId.get("frequentSitesList"));
 let topSitesCalls = 0;
 let topSitesZeroArgCalls = 0;
 let topSitesOptionCalls = 0;
@@ -320,6 +321,13 @@ local.data[constants.LOCAL_META_KEY] = {
   deviceId: "smoke-device",
   deviceName: "Smoke Device"
 };
+
+if (process.argv[4] === "--personalize-1330104") {
+  const { exercise } = await import("./personalization-1330104.mjs");
+  const result = await exercise(process.argv[5], { root, browserName, constants, FakeElement, byId, local, session, listeners });
+  console.log(JSON.stringify(result));
+  process.exit(0);
+}
 
 if (process.argv[4] === "--startup-1330103") {
   const { exercise } = await import("./startup-1330103.mjs");

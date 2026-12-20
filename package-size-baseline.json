@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "browsers": {
     "firefox": {
-      "version": "1.33.0.103",
-      "rawBytes": 2759152,
-      "deflatedBytes": 797868,
+      "version": "1.33.0.104",
+      "rawBytes": 2779728,
+      "deflatedBytes": 805845,
       "categories": {
         "assets": {
           "files": 2,
@@ -13,13 +13,13 @@
         },
         "background": {
           "files": 14,
-          "rawBytes": 462924,
-          "deflatedBytes": 112793
+          "rawBytes": 463029,
+          "deflatedBytes": 112842
         },
         "localization": {
           "files": 35,
-          "rawBytes": 913050,
-          "deflatedBytes": 266328
+          "rawBytes": 917048,
+          "deflatedBytes": 268045
         },
         "manifest": {
           "files": 1,
@@ -33,8 +33,8 @@
         },
         "newtab-css": {
           "files": 3,
-          "rawBytes": 147724,
-          "deflatedBytes": 27223
+          "rawBytes": 148086,
+          "deflatedBytes": 27353
         },
         "newtab-html": {
           "files": 1,
@@ -42,9 +42,9 @@
           "deflatedBytes": 11139
         },
         "newtab-js": {
-          "files": 21,
-          "rawBytes": 529044,
-          "deflatedBytes": 130979
+          "files": 23,
+          "rawBytes": 544311,
+          "deflatedBytes": 136785
         },
         "other": {
           "files": 1,
@@ -58,8 +58,8 @@
         },
         "shared-core": {
           "files": 28,
-          "rawBytes": 326898,
-          "deflatedBytes": 92665
+          "rawBytes": 327742,
+          "deflatedBytes": 92940
         },
         "wallpapers": {
           "files": 29,
@@ -76,14 +76,14 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 387404,
-          "deflatedBytes": 85481
+          "rawBytes": 386843,
+          "deflatedBytes": 85713
         },
         {
           "path": "background/background-core.js",
           "category": "background",
-          "rawBytes": 365430,
-          "deflatedBytes": 83516
+          "rawBytes": 365535,
+          "deflatedBytes": 83565
         },
         {
           "path": "assets/backgrounds/aether-flow.webp",
@@ -106,8 +106,8 @@
         {
           "path": "newtab/newtab-secondary.css",
           "category": "newtab-css",
-          "rawBytes": 104463,
-          "deflatedBytes": 18003
+          "rawBytes": 104860,
+          "deflatedBytes": 18110
         },
         {
           "path": "core/storage.js",
@@ -130,135 +130,135 @@
         {
           "path": "core/i18n-locales/el.js",
           "category": "localization",
-          "rawBytes": 46511,
-          "deflatedBytes": 9811
+          "rawBytes": 46678,
+          "deflatedBytes": 9868
         },
         {
           "path": "core/i18n-locales/uk.js",
           "category": "localization",
-          "rawBytes": 42336,
-          "deflatedBytes": 9134
+          "rawBytes": 42534,
+          "deflatedBytes": 9189
         },
         {
           "path": "core/i18n-locales/bg.js",
           "category": "localization",
-          "rawBytes": 43536,
-          "deflatedBytes": 8966
+          "rawBytes": 43708,
+          "deflatedBytes": 9016
         },
         {
           "path": "core/i18n-locales/hu.js",
           "category": "localization",
-          "rawBytes": 27561,
-          "deflatedBytes": 8291
+          "rawBytes": 27693,
+          "deflatedBytes": 8351
         },
         {
           "path": "core/i18n-locales/sk.js",
           "category": "localization",
-          "rawBytes": 25381,
-          "deflatedBytes": 8126
+          "rawBytes": 25491,
+          "deflatedBytes": 8176
         },
         {
           "path": "core/i18n-locales/pl.js",
           "category": "localization",
-          "rawBytes": 24479,
-          "deflatedBytes": 7975
+          "rawBytes": 24600,
+          "deflatedBytes": 8027
         },
         {
           "path": "core/i18n-locales/cs.js",
           "category": "localization",
-          "rawBytes": 24438,
-          "deflatedBytes": 7959
+          "rawBytes": 24550,
+          "deflatedBytes": 8012
         },
         {
           "path": "core/i18n-locales/lt.js",
           "category": "localization",
-          "rawBytes": 24992,
-          "deflatedBytes": 7885
+          "rawBytes": 25106,
+          "deflatedBytes": 7937
         },
         {
           "path": "core/i18n-locales/ja.js",
           "category": "localization",
-          "rawBytes": 31360,
-          "deflatedBytes": 7878
+          "rawBytes": 31467,
+          "deflatedBytes": 7928
         },
         {
           "path": "core/i18n-locales/fr.js",
           "category": "localization",
-          "rawBytes": 26736,
-          "deflatedBytes": 7861
+          "rawBytes": 26851,
+          "deflatedBytes": 7915
         },
         {
           "path": "core/i18n-locales/de.js",
           "category": "localization",
-          "rawBytes": 26196,
-          "deflatedBytes": 7860
+          "rawBytes": 26309,
+          "deflatedBytes": 7911
         },
         {
           "path": "core/i18n-locales/ga.js",
           "category": "localization",
-          "rawBytes": 26408,
-          "deflatedBytes": 7805
+          "rawBytes": 26526,
+          "deflatedBytes": 7856
         },
         {
           "path": "core/i18n-locales/mt.js",
           "category": "localization",
-          "rawBytes": 25217,
-          "deflatedBytes": 7800
+          "rawBytes": 25331,
+          "deflatedBytes": 7855
         },
         {
           "path": "core/i18n-locales/ro.js",
           "category": "localization",
-          "rawBytes": 25833,
-          "deflatedBytes": 7755
+          "rawBytes": 25945,
+          "deflatedBytes": 7804
         },
         {
           "path": "core/i18n-locales/lv.js",
           "category": "localization",
-          "rawBytes": 24706,
-          "deflatedBytes": 7713
+          "rawBytes": 24821,
+          "deflatedBytes": 7762
         },
         {
           "path": "core/i18n-locales/nap.js",
           "category": "localization",
-          "rawBytes": 25283,
-          "deflatedBytes": 7682
+          "rawBytes": 25399,
+          "deflatedBytes": 7730
         },
         {
           "path": "core/i18n-locales/ca.js",
           "category": "localization",
-          "rawBytes": 25775,
-          "deflatedBytes": 7623
+          "rawBytes": 25881,
+          "deflatedBytes": 7674
         },
         {
           "path": "newtab/newtab-critical.css",
           "category": "newtab-css",
-          "rawBytes": 36459,
-          "deflatedBytes": 7617
+          "rawBytes": 36424,
+          "deflatedBytes": 7640
         },
         {
           "path": "core/i18n-locales/sl.js",
           "category": "localization",
-          "rawBytes": 23931,
-          "deflatedBytes": 7566
+          "rawBytes": 24050,
+          "deflatedBytes": 7621
         },
         {
           "path": "core/i18n-locales/es.js",
           "category": "localization",
-          "rawBytes": 25618,
-          "deflatedBytes": 7545
+          "rawBytes": 25724,
+          "deflatedBytes": 7594
         },
         {
           "path": "core/i18n-locales/hr.js",
           "category": "localization",
-          "rawBytes": 23910,
-          "deflatedBytes": 7542
+          "rawBytes": 24029,
+          "deflatedBytes": 7590
         }
       ]
     },
     "chrome": {
-      "version": "1.33.0.103",
-      "rawBytes": 2784170,
-      "deflatedBytes": 813624,
+      "version": "1.33.0.104",
+      "rawBytes": 2804679,
+      "deflatedBytes": 821570,
       "categories": {
         "assets": {
           "files": 6,
@@ -267,18 +267,18 @@
         },
         "background": {
           "files": 14,
-          "rawBytes": 462301,
-          "deflatedBytes": 112548
+          "rawBytes": 462406,
+          "deflatedBytes": 112597
         },
         "localization": {
           "files": 35,
-          "rawBytes": 913050,
-          "deflatedBytes": 266328
+          "rawBytes": 917048,
+          "deflatedBytes": 268045
         },
         "manifest": {
           "files": 1,
           "rawBytes": 1388,
-          "deflatedBytes": 564
+          "deflatedBytes": 562
         },
         "manifest-localization": {
           "files": 34,
@@ -287,8 +287,8 @@
         },
         "newtab-css": {
           "files": 3,
-          "rawBytes": 147724,
-          "deflatedBytes": 27223
+          "rawBytes": 148086,
+          "deflatedBytes": 27353
         },
         "newtab-html": {
           "files": 1,
@@ -296,9 +296,9 @@
           "deflatedBytes": 11154
         },
         "newtab-js": {
-          "files": 21,
-          "rawBytes": 529044,
-          "deflatedBytes": 130979
+          "files": 23,
+          "rawBytes": 544311,
+          "deflatedBytes": 136785
         },
         "other": {
           "files": 1,
@@ -312,8 +312,8 @@
         },
         "shared-core": {
           "files": 29,
-          "rawBytes": 341692,
-          "deflatedBytes": 97565
+          "rawBytes": 342469,
+          "deflatedBytes": 97811
         },
         "wallpapers": {
           "files": 29,
@@ -330,14 +330,14 @@
         {
           "path": "newtab/newtab.js",
           "category": "newtab-js",
-          "rawBytes": 387404,
-          "deflatedBytes": 85481
+          "rawBytes": 386843,
+          "deflatedBytes": 85713
         },
         {
           "path": "background/background-core.js",
           "category": "background",
-          "rawBytes": 365430,
-          "deflatedBytes": 83516
+          "rawBytes": 365535,
+          "deflatedBytes": 83565
         },
         {
           "path": "assets/backgrounds/aether-flow.webp",
@@ -360,8 +360,8 @@
         {
           "path": "newtab/newtab-secondary.css",
           "category": "newtab-css",
-          "rawBytes": 104463,
-          "deflatedBytes": 18003
+          "rawBytes": 104860,
+          "deflatedBytes": 18110
         },
         {
           "path": "core/storage.js",
@@ -384,128 +384,128 @@
         {
           "path": "core/i18n-locales/el.js",
           "category": "localization",
-          "rawBytes": 46511,
-          "deflatedBytes": 9811
+          "rawBytes": 46678,
+          "deflatedBytes": 9868
         },
         {
           "path": "core/i18n-locales/uk.js",
           "category": "localization",
-          "rawBytes": 42336,
-          "deflatedBytes": 9134
+          "rawBytes": 42534,
+          "deflatedBytes": 9189
         },
         {
           "path": "core/i18n-locales/bg.js",
           "category": "localization",
-          "rawBytes": 43536,
-          "deflatedBytes": 8966
+          "rawBytes": 43708,
+          "deflatedBytes": 9016
         },
         {
           "path": "core/i18n-locales/hu.js",
           "category": "localization",
-          "rawBytes": 27561,
-          "deflatedBytes": 8291
+          "rawBytes": 27693,
+          "deflatedBytes": 8351
         },
         {
           "path": "core/i18n-locales/sk.js",
           "category": "localization",
-          "rawBytes": 25381,
-          "deflatedBytes": 8126
+          "rawBytes": 25491,
+          "deflatedBytes": 8176
         },
         {
           "path": "core/i18n-locales/pl.js",
           "category": "localization",
-          "rawBytes": 24479,
-          "deflatedBytes": 7975
+          "rawBytes": 24600,
+          "deflatedBytes": 8027
         },
         {
           "path": "core/i18n-locales/cs.js",
           "category": "localization",
-          "rawBytes": 24438,
-          "deflatedBytes": 7959
+          "rawBytes": 24550,
+          "deflatedBytes": 8012
         },
         {
           "path": "core/i18n-locales/lt.js",
           "category": "localization",
-          "rawBytes": 24992,
-          "deflatedBytes": 7885
+          "rawBytes": 25106,
+          "deflatedBytes": 7937
         },
         {
           "path": "core/i18n-locales/ja.js",
           "category": "localization",
-          "rawBytes": 31360,
-          "deflatedBytes": 7878
+          "rawBytes": 31467,
+          "deflatedBytes": 7928
         },
         {
           "path": "core/i18n-locales/fr.js",
           "category": "localization",
-          "rawBytes": 26736,
-          "deflatedBytes": 7861
+          "rawBytes": 26851,
+          "deflatedBytes": 7915
         },
         {
           "path": "core/i18n-locales/de.js",
           "category": "localization",
-          "rawBytes": 26196,
-          "deflatedBytes": 7860
+          "rawBytes": 26309,
+          "deflatedBytes": 7911
         },
         {
           "path": "core/i18n-locales/ga.js",
           "category": "localization",
-          "rawBytes": 26408,
-          "deflatedBytes": 7805
+          "rawBytes": 26526,
+          "deflatedBytes": 7856
         },
         {
           "path": "core/i18n-locales/mt.js",
           "category": "localization",
-          "rawBytes": 25217,
-          "deflatedBytes": 7800
+          "rawBytes": 25331,
+          "deflatedBytes": 7855
         },
         {
           "path": "core/i18n-locales/ro.js",
           "category": "localization",
-          "rawBytes": 25833,
-          "deflatedBytes": 7755
+          "rawBytes": 25945,
+          "deflatedBytes": 7804
         },
         {
           "path": "core/i18n-locales/lv.js",
           "category": "localization",
-          "rawBytes": 24706,
-          "deflatedBytes": 7713
+          "rawBytes": 24821,
+          "deflatedBytes": 7762
         },
         {
           "path": "core/i18n-locales/nap.js",
           "category": "localization",
-          "rawBytes": 25283,
-          "deflatedBytes": 7682
+          "rawBytes": 25399,
+          "deflatedBytes": 7730
         },
         {
           "path": "core/i18n-locales/ca.js",
           "category": "localization",
-          "rawBytes": 25775,
-          "deflatedBytes": 7623
+          "rawBytes": 25881,
+          "deflatedBytes": 7674
         },
         {
           "path": "newtab/newtab-critical.css",
           "category": "newtab-css",
-          "rawBytes": 36459,
-          "deflatedBytes": 7617
+          "rawBytes": 36424,
+          "deflatedBytes": 7640
         },
         {
           "path": "core/i18n-locales/sl.js",
           "category": "localization",
-          "rawBytes": 23931,
-          "deflatedBytes": 7566
+          "rawBytes": 24050,
+          "deflatedBytes": 7621
         },
         {
           "path": "core/i18n-locales/es.js",
           "category": "localization",
-          "rawBytes": 25618,
-          "deflatedBytes": 7545
+          "rawBytes": 25724,
+          "deflatedBytes": 7594
         },
         {
           "path": "core/i18n-locales/hr.js",
           "category": "localization",
-          "rawBytes": 23910,
-          "deflatedBytes": 7542
+          "rawBytes": 24029,
+          "deflatedBytes": 7590
         }
       ]
     }

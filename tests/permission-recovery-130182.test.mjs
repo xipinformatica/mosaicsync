@@ -52,7 +52,8 @@ for (const browser of ["firefox", "chrome"]) {
     const ctx = {
       frequentlyVisitedEnabled: true,
       frequentlyVisitedCount: 5,
-      frequentRefreshGeneration: 0,
+      frequentRefreshGeneration: 0, frequentLiveRefreshVerified: false, frequentOrder: null,
+      orderedSites: async sites => sites, dropFrequentCache() {},
       frequentlyVisitedStatusKey: "",
       frequentlyVisitedStatus: { textContent: "" },
       frequentlyVisitedPermissionButton: settingsButton,
@@ -102,7 +103,8 @@ for (const browser of ["firefox", "chrome"]) {
     const ctx = {
       frequentlyVisitedEnabled: true,
       frequentlyVisitedCount: 5,
-      frequentRefreshGeneration: 0,
+      frequentRefreshGeneration: 0, frequentLiveRefreshVerified: false, frequentOrder: null,
+      orderedSites: async sites => sites, dropFrequentCache() {},
       frequentlyVisitedStatusKey: "",
       frequentlyVisitedStatus: { textContent: "" },
       frequentlyVisitedPermissionButton: settingsButton,
@@ -155,7 +157,7 @@ for (const browser of ["firefox", "chrome"]) {
       frequentlyVisitedEnabled: true,
       frequentlyVisitedCount: 5,
       settingsFrequentlyVisited: { checked: true },
-      frequentCandidateCacheAt: 123,
+      frequentCandidateCacheAt: 123, clearTimeout, candidateExpiry: null, candidateRequest: null,
       frequentCandidateCache: [1],
       requestTopSitesPermissionFromGesture: () => { requestCount += 1; return permission; },
       persistFrequentlyVisitedPreference: async () => { throw new Error("must not rewrite already-ON intent"); },
@@ -167,7 +169,8 @@ for (const browser of ["firefox", "chrome"]) {
       console
     };
     vm.createContext(ctx);
-    vm.runInContext(`${extract(src, "refreshFrequentlyVisitedAfterPermissionGrant")}
+    vm.runInContext(`${extract(src, "dropFrequentCache")}
+${extract(src, "refreshFrequentlyVisitedAfterPermissionGrant")}
 ${extract(src, "requestFrequentlyVisitedPermissionRecoveryFromGesture")}`, ctx);
     ctx.requestFrequentlyVisitedPermissionRecoveryFromGesture(button);
     assert.equal(requestCount, 1, "permission request must start in the same user-gesture call stack");

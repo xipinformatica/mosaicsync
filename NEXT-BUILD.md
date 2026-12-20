@@ -1,5 +1,9 @@
-# 1.33.0.103 startup review
+# MosaicSync 1.33.0.105 · P6 investigation
 
-P6 is implemented. New Tab postpones 70 listener registrations in the instrumented page until visible idle time or first use. A named device skips the platform request. The setup path introduces no new module download, timer or wait for the user. Busy and hidden pages can use the same synchronous binding path when a panel opens.
+Start the next release by investigating simultaneous New Tab starts. This item was explicitly deferred from 1.33.0.104. The earlier .103 editor listener work is complete.
 
-In a two-CPU Node simulation of cold local reads and warm session-cache reads, both paths reached interaction with 58 registered element listeners instead of 128. All 128 were active after both panels opened. These counts apply to the test page. Timing differences were small. Real-browser input delay and memory on older hardware remain to be measured with the [release checklist](docs/QA-1.33.0.103.md).
+Measure opening one, three and ten tabs together on low-end hardware, with cold and warm caches, hidden tabs and an image-heavy profile. Compare Firefox and Chromium with the existing startup coalescing enabled. Record local and Sync read counts, retained memory, time to interactive and first input delay.
+
+Only consider sharing identical, read-only work if the measurements show a repeatable benefit. Test edits between reads, permission changes, Space changes, a restarted worker, failed reads and cancelled tabs. Never reuse stale profile state, skip the first action or delay the visible tab. Leave the existing path in place if a safe gain cannot be demonstrated.
+
+Keep the separate .103 worker-restart Sync case on the regression list. Recheck the two-device swap recordings and the 96-tile recovery case. Prepare Firefox, Chrome and GitHub source archives and changelogs against the accepted base.

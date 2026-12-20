@@ -14,6 +14,7 @@
  */
 import { fetchShortcutTitleResponse } from "./shortcut-title-redirects.js";
 import {
+  LOCAL_FREQUENT_ORDER_KEY,
   ASSET_ORPHAN_GRACE_MS,
   DEVICE_SNAPSHOT_GC_INTERVAL_MS,
   EXPECTATION_TTL_MS,
@@ -3830,12 +3831,13 @@ export function startBackground(adapter) {
   });
 
   // Frequently Visited sites are device-local. If Top Sites permission disappears
-  // while no New Tab is alive, clear only the disposable session copy so the next
+  // while no New Tab is alive, discard the order and session copy so the next
   // startup layer cannot carry cached history cards forward before permission UI
   // reconciliation. The synchronized Show/Count preference is intentionally kept.
   browser.permissions?.onRemoved?.addListener?.(change => {
     if (!permissionChangeAffectsTopSites(change)) return;
     void clearSessionFrequentlyVisitedSnapshot();
+    void browser.storage.local.remove(LOCAL_FREQUENT_ORDER_KEY).catch(() => {});
   });
 
   // Chrome <148 (and Chromium forks) require the callback response protocol.

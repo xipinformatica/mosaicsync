@@ -154,7 +154,8 @@ test("1.30.18.12 live FV rendering keeps original favicon when session derivativ
   let rendered = null;
   let projected = null;
   const context = {
-    frequentRefreshGeneration: 0,
+    frequentRefreshGeneration: 0, frequentLiveRefreshVerified: false, frequentOrder: null, document: {hidden: false},
+      orderedSites: async sites => sites, dropFrequentCache() {},
     frequentlyVisitedEnabled: true,
     frequentlyVisitedCount: 5,
     frequentLiveSites: [],

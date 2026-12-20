@@ -46,11 +46,11 @@ for (const browser of ['chrome', 'firefox']) {
   });
 }
 
-test('1.33.0.49 Ukrainian locale includes all 480 translations with intact tokens, selectors and manifest metadata', async () => {
+test('1.33.0.49 Ukrainian locale includes all 500 translations with intact tokens, selectors and manifest metadata', async () => {
   const { MESSAGES: en } = await import('../src/shared/core/i18n-locales/en.js');
   const { MESSAGES: uk } = await import('../src/shared/core/i18n-locales/uk.js');
   assert.deepEqual(Object.keys(uk).sort(),Object.keys(en).sort());
-  assert.equal(Object.keys(uk).length,497);
+  assert.equal(Object.keys(uk).length,500);
   const tokens = text => [...String(text).matchAll(/\{([A-Za-z0-9_]+)\}/g)].map(x=>x[1]).sort();
   for(const [key,val] of Object.entries(en)) {
     assert.ok(String(uk[key]).trim(),`${key}: empty`);

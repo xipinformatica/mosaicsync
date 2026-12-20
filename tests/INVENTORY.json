@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "scope": "primary-file-classification",
   "note": "One primary kind per test file. Some files contain several assertion kinds; this is NOT a code-coverage or assertion-level estimate.",
-  "totalFiles": 268,
+  "totalFiles": 269,
   "counts": {
     "behavioral": 135,
-    "integration": 51,
+    "integration": 52,
     "static": 81,
     "browser": 1
   },
@@ -676,6 +676,10 @@
     },
     {
       "file": "tests/newtab-performance-1330102.test.mjs",
+      "kind": "integration"
+    },
+    {
+      "file": "tests/newtab-personalization-1330104.test.mjs",
       "kind": "integration"
     },
     {

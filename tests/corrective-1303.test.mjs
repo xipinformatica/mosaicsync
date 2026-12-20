@@ -134,7 +134,7 @@ for (const browser of ["firefox", "chrome"]) {
       assert.match(remote, new RegExp(`await ${awaited.replace('.', '\\.')}`), `remote artwork path must await ${awaited}`);
     }
     assert.match(remote, /generation !== shortcutSyncPrepareGeneration \|\| !shortcutDialog\?\.open \|\| !shortcutWebImageDialog\.open \|\| shortcutId\.value !== editorShortcutId/g);
-    assert.match(sharedNewtab, /shortcutDialog\?\.addEventListener\("close", \(\) => \{\s*shortcutSyncPrepareGeneration \+= 1;[\s\S]*?resetDetectedFaviconPicker\(\);/);
+    assert.match(sharedNewtab, /shortcutDialog\?\.addEventListener\("close", \(\) => \{\s*if \(shortcutDialog\.open\) return;\s*shortcutSyncPrepareGeneration \+= 1;[\s\S]*?resetDetectedFaviconPicker\(\);/);
   });
 
   test(`1.30.3 ${browser} custom wallpaper optimization is generation, Space and Settings guarded`, () => {

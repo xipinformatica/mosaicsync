@@ -7,8 +7,8 @@ import vm from 'node:vm';
 const src = fs.readFileSync('src/shared/newtab/newtab.js', 'utf8');
 const helperName = 'refreshFrequentlyVisitedAfterPermissionGrant';
 
-function extractHelper() {
-  const start = src.indexOf(`function ${helperName}()`);
+function extractHelper(name = helperName) {
+  const start = src.indexOf(`function ${name}()`);
   assert.ok(start !== -1, 'permission success must have one shared implementation');
   const brace = src.indexOf('{', start);
   let depth = 0;
@@ -22,13 +22,13 @@ function extractHelper() {
 test('Slice 6: granted Top Sites permission clears both prompts and stale candidate cache exactly once', async () => {
   const events = [];
   const context = vm.createContext({
-    frequentCandidateCacheAt: 12345,
+    frequentCandidateCacheAt: 12345, clearTimeout, candidateExpiry: null, candidateRequest: null,
     frequentCandidateCache: ['stale'],
     setFrequentlyVisitedPermissionActionVisible(value) { events.push(['action', value]); },
     setFrequentlyVisitedPermissionRecoveryVisible(value) { events.push(['recovery', value]); },
     async refreshFrequentlyVisited() { events.push(['refresh']); }
   });
-  vm.runInContext(`${extractHelper()}\nglobalThis.granted = ${helperName};`, context);
+  vm.runInContext(`${extractHelper("dropFrequentCache")}\n${extractHelper()}\nglobalThis.granted = ${helperName};`, context);
   await context.granted();
   assert.equal(context.frequentCandidateCacheAt, 0);
   assert.equal(context.frequentCandidateCache.length, 0);
@@ -52,13 +52,13 @@ test('Slice 6: all three granted entry points share the same follow-up, preservi
 
 test('Slice 6: a refresh failure still rejects to the existing per-handler catch path', async () => {
   const context = vm.createContext({
-    frequentCandidateCacheAt: 12,
+    frequentCandidateCacheAt: 12, clearTimeout, candidateExpiry: null, candidateRequest: null,
     frequentCandidateCache: ['old'],
     setFrequentlyVisitedPermissionActionVisible() {},
     setFrequentlyVisitedPermissionRecoveryVisible() {},
     async refreshFrequentlyVisited() { throw new Error('discovery unavailable'); }
   });
-  vm.runInContext(`${extractHelper()}\nglobalThis.granted = ${helperName};`, context);
+  vm.runInContext(`${extractHelper("dropFrequentCache")}\n${extractHelper()}\nglobalThis.granted = ${helperName};`, context);
   await assert.rejects(() => context.granted(), /discovery unavailable/);
 });
 

@@ -3267,6 +3267,7 @@ else if (scenario === 'top-sites-permission-session-lifecycle') {
   topSitesPermission=true;
 
   const prefBefore=model.normalizeState((await local.get(constants.LOCAL_STATE_KEY))[constants.LOCAL_STATE_KEY]).spaces.personal.settings.frequentlyVisitedEnabled;
+  await local.set({[constants.LOCAL_FREQUENT_ORDER_KEY]:{salt:'a'.repeat(32),ids:['f'.repeat(64)]}});
   topSitesPermission=false;
   for(const listener of events.onPermissionRemoved.listeners) listener({permissions:['topSites']});
   const removedDeadline=Date.now()+1000;
@@ -3274,6 +3275,7 @@ else if (scenario === 'top-sites-permission-session-lifecycle') {
     await new Promise(r=>setTimeout(r,5));
   }
   const suppressed=session.data.get(constants.SESSION_FREQUENTLY_VISITED_SUPPRESSED_KEY)===true;
+  assert.equal(local.data.has(constants.LOCAL_FREQUENT_ORDER_KEY),false,"Revocation clears local ordering without an open tab");
   const afterRemove=model.normalizeState((await local.get(constants.LOCAL_STATE_KEY))[constants.LOCAL_STATE_KEY]).spaces.personal.settings.frequentlyVisitedEnabled;
 
   topSitesPermission=true;

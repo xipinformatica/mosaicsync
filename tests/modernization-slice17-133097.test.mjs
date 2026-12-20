@@ -129,7 +129,7 @@ test('Slice 17 retains deferred comparator, unchanged version and startup ceilin
   assert.ok(path.moduleEvaluation.staticGraph.rawBytes <= 729000);
   assert.ok(!path.moduleEvaluation.staticGraph.modules.some(m=>m.path==='newtab/settings-refresh-domains.js'));
   assert.ok(path.deferredModules.roots.some(m=>m.root==='newtab/settings-refresh-domains.js'));
-  assert.match(readFileSync('src/shared/core/constants.js','utf8'),/export const VERSION = "1\.33\.0\.103";/);
+  assert.match(readFileSync('src/shared/core/constants.js','utf8'),/export const VERSION = "1\.33\.0\.104";/);
 });
 
 test('Slice 17 is in startup, New Tab and release test groups', () => {

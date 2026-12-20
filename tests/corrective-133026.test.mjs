@@ -68,7 +68,7 @@ test("1.33.0.26 bookmark conversion stays explicit, HTTP(S)-bounded and device-l
     "normal device-local favicon hydration should run after conversion");
   assert.doesNotMatch(newtab, /bookmarksApi\.(?:remove|move)\(/,
     "conversion is copy semantics and must never move/delete the browser bookmark");
-  assert.match(newtab, /document\.addEventListener\("drop"[\s\S]*?if \(!bookmarkDrag \|\| event\.defaultPrevented\) return;[\s\S]*?event\.preventDefault\(\)/,
+  assert.match(newtab, /document\.addEventListener\("drop"[\s\S]*?if \(\(!bookmarkDrag && !frequentDragSite\) \|\| event\.defaultPrevented\) return;[\s\S]*?event\.preventDefault\(\)/,
     "an unhandled dragged bookmark URL must not navigate the extension page");
 });
 

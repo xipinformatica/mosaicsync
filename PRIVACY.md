@@ -1,6 +1,6 @@
 # MosaicSync Privacy
 
-Last updated: 12 October 2026
+Last updated: 19 December 2026
 
 MosaicSync is designed to work without a MosaicSync account, MosaicSync cloud service, advertising SDK, analytics service or telemetry backend.
 
@@ -31,11 +31,17 @@ Data sent through Firefox Sync or Chrome Sync is handled by Mozilla or Google re
 
 On Firefox, Mozilla's built-in consent system classifies synchronized data by type. **Browsing activity** refers here to user-created MosaicSync shortcut URLs/domains that the user chose to synchronize; it does not mean MosaicSync synchronizes Firefox browsing history or the Frequently Visited/Top Sites list. **Technical and interaction data** refers here to MosaicSync configuration such as layout/settings plus synchronization/recovery metadata that can be carried by Firefox Sync. These categories describe browser-native Sync data leaving the local browser; MosaicSync still sends no analytics, telemetry or interaction metrics to the developer and operates no telemetry/backend service.
 
+## Custom Branding
+
+A custom New Tab logo, its display size and any custom text are saved on this device. Moving the slider changes the preview. Saving the size does not re-encode the stored logo. Explicit profile backups include these branding settings and the logo. They are excluded from browser Sync and Recovery.
+
 ## Frequently Visited
 
 The Frequently Visited feature is optional and uses the browser's top-sites/history-derived API after the relevant permission is granted.
 
 Frequently Visited suggestions are used to display suggestions inside MosaicSync. To keep New Tab startup visually stable, MosaicSync can keep a small bounded snapshot of the last displayed suggestions in the browser profile as disposable device-local render data. Sites explicitly hidden from this section are remembered as a bounded device-local domain list. Neither the browsing-derived suggestion snapshot nor the hidden-domain list is included in ordinary MosaicSync Sync data.
+
+Dragging suggestions or using the reorder keys saves their relative order on this device. The preference contains a random salt and up to ten salted domain hashes. Treat them as local browsing data. The preference contains no plain-text addresses, page titles or images and is excluded from Sync, Recovery and profile exports. The browser still decides which sites qualify. A successful refresh prunes missing entries. Restoring automatic order or revoking Top Sites permission removes this preference.
 
 The user-facing **Show Frequently Visited** preference and the selected **Count** (3/5/8/10) are normal MosaicSync profile settings and can synchronize between the user's MosaicSync computers. The actual site list, browser history/top-sites data and the optional Top Sites permission remain device-local. A receiving device whose synchronized preference is ON may therefore ask the user to grant its own local browser permission before it can display that device's suggestions.
 

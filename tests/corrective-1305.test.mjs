@@ -70,7 +70,7 @@ test("1.30.5 locale refresh preserves the real outer Settings scroll owner", asy
     settingsShortcutOrderHint: null,
     settingsFrequentlyVisitedDescription: null,
     settingsFrequentlyVisitedCountLabel: null,
-    frequentlyVisitedPermissionButton: null,
+    frequentlyVisitedPermissionButton: null, frequentOrder: null,
     frequentPermissionRecoveryText: null,
     frequentPermissionRecoveryButton: null,
     wallpaperGalleryDialog: null,

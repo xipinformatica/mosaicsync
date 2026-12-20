@@ -86,7 +86,7 @@ function settingsHarness() {
     mosaicConfirmDialog: dialog,
     shortcutDialog: { open: false },
     bookmarksDialog: { open: false },
-    frequentContextMenu: null,
+    frequentContextMenu: null, frequentOrder: null,
     bookmarksController: { closeColorMenuIfOutside() {}, closeColorMenu() {} },
     backgroundColorPopover: { hidden: true },
     backgroundColorControl: null,

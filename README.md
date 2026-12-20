@@ -4,7 +4,7 @@
 
 MosaicSync is an open-source New Tab/start-page extension for Firefox and Chromium-based desktop browsers. It keeps shortcuts, folders and Spaces easy to reach while using browser-native synchronization instead of a MosaicSync account or analytics backend.
 
-**Current source release: 1.33.0.103**
+**Current source release: 1.33.0.104**
 
 - Website: https://xipinformatica.cat/mosaicsync/
 - Firefox Add-ons: https://addons.mozilla.org/addon/mosaicsync/
@@ -24,8 +24,9 @@ MosaicSync is an open-source New Tab/start-page extension for Firefox and Chromi
 - Keeps bounded Recovery safety copies around normal Sync and provides profile backup/transfer.
 - Supports wallpapers, themes, built-in icons, custom shortcut artwork and device-local favicon discovery.
 - Includes a browser Bookmarks reader; bookmarks remain browser-owned unless you explicitly drag one onto MosaicSync to create a shortcut.
-- Provides optional Frequently Visited suggestions without turning browser history/Top Sites into synchronized shortcuts.
-- Supports optional device-local Custom Branding.
+- Reorder Frequently Visited suggestions by dragging or pressing Alt + Left or Right. The browser still chooses the suggestions. Restore automatic order from Settings or the site menu.
+- Choose a colour in shortcut properties to outline the whole tile. Folder previews keep their small dots.
+- Adjust a custom New Tab logo from 50% to 150% with a live preview. Choose Save to keep the size on this device.
 - Contains no MosaicSync telemetry or analytics service.
 
 ## Privacy model
